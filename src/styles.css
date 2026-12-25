@@ -1697,3 +1697,435 @@ button, input, select {
     margin: 2px 0 0;
   }
 }
+
+/* Navbar clickable trip switcher */
+.ios-nav-trip-btn {
+  border: none;
+  background: none;
+  padding: 2px 0 0;
+  color: var(--ios-blue);
+  font-size: 12.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  cursor: pointer;
+}
+
+/* Dashboard Journey Snapshot Card */
+.journey-snapshot-card {
+  width: 100%;
+  background: var(--ios-card);
+  border: none;
+  border-radius: 14px;
+  padding: 13px 10px;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  text-align: center;
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+
+.journey-snap-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.journey-snap-item strong {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--ios-label);
+}
+
+.journey-snap-item span {
+  font-size: 11px;
+  color: var(--ios-secondary);
+}
+
+.snap-icon {
+  color: var(--ios-blue);
+  margin-bottom: 1px;
+}
+
+/* Journey Tab Hero & Controls */
+.journey-source-chip {
+  font-size: 11px;
+  opacity: 0.85;
+  background: rgba(255, 255, 255, 0.14);
+  padding: 4px 9px;
+  border-radius: 999px;
+}
+
+.journey-hero-grid {
+  margin-top: 14px;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 12px;
+}
+
+.journey-mileage-callout {
+  text-align: right;
+}
+
+.journey-mileage-val {
+  font-size: 24px;
+  font-weight: 800;
+  color: #5CE196;
+  line-height: 1.15;
+}
+
+.journey-l100-sub {
+  font-size: 11.5px;
+  opacity: 0.82;
+}
+
+.journey-cost-strip {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.16);
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+  opacity: 0.94;
+}
+
+.journey-action-row {
+  display: grid;
+  grid-template-columns: 1.25fr 1fr;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+/* Live GPS Tracker */
+.live-idle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.live-idle-title {
+  font-size: 14.5px;
+  font-weight: 600;
+}
+
+.live-idle-sub {
+  font-size: 12px;
+  color: var(--ios-secondary);
+  margin-top: 2px;
+  line-height: 1.35;
+}
+
+.compact-btn {
+  padding: 10px 14px;
+  font-size: 14px;
+  flex-shrink: 0;
+}
+
+.live-metrics-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  text-align: center;
+}
+
+.live-big-val {
+  display: block;
+  font-size: 18px;
+  font-weight: 800;
+  margin-top: 2px;
+  color: var(--ios-blue);
+}
+
+.live-coords-line {
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--ios-secondary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+
+/* SVG Route Plotter */
+.route-svg-wrap {
+  background: #F8F9FC;
+  border-radius: 12px;
+  border: 0.5px solid var(--ios-sep);
+  overflow: hidden;
+  margin-bottom: 10px;
+}
+
+.route-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.route-stops-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.route-stop-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-top: 6px;
+  border-top: 0.5px solid var(--ios-sep);
+}
+
+.route-stop-row:first-child {
+  border-top: none;
+  padding-top: 0;
+}
+
+.route-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--ios-blue);
+  flex-shrink: 0;
+}
+
+.route-dot.start {
+  background: var(--ios-green);
+}
+
+.route-dot.end {
+  background: var(--ios-red);
+}
+
+.route-stop-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.route-stop-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.route-stop-sub {
+  font-size: 11.5px;
+  color: var(--ios-secondary);
+}
+
+/* Journey Timeline Rows */
+.journey-row-btn {
+  width: 100%;
+  background: var(--ios-card);
+  border: none;
+  border-bottom: 0.5px solid var(--ios-sep);
+  padding: 12px 14px;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.journey-row-btn:last-child {
+  border-bottom: none;
+}
+
+.journey-row-btn:active {
+  background: #F5F5F8;
+}
+
+.journey-row-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.journey-row-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.journey-row-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ios-label);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.journey-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--ios-secondary);
+  background: var(--ios-bg);
+  padding: 2px 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.journey-row-km {
+  font-size: 15.5px;
+  font-weight: 700;
+  color: var(--ios-label);
+  white-space: nowrap;
+}
+
+.journey-pills-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.j-metric-pill {
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 8px;
+  background: #F2F2F7;
+  color: var(--ios-label);
+}
+
+.j-metric-pill.green {
+  background: rgba(52, 199, 89, 0.14);
+  color: #167934;
+}
+
+.j-metric-pill.blue {
+  background: rgba(0, 122, 255, 0.12);
+  color: #0058B8;
+}
+
+.journey-row-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--ios-secondary);
+}
+
+.journey-coord-mini {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10.5px;
+  color: var(--ios-tertiary);
+}
+
+/* JourneyModal OCR & Capture UI */
+.capture-strip {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr 1fr;
+  gap: 8px;
+}
+
+.capture-action-btn {
+  border: 1px solid var(--ios-sep);
+  background: var(--ios-card);
+  color: var(--ios-label);
+  border-radius: 12px;
+  padding: 11px 8px;
+  font-size: 13px;
+  font-weight: 600;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  cursor: pointer;
+}
+
+.capture-action-btn.primary {
+  background: var(--ios-blue);
+  border-color: var(--ios-blue);
+  color: #fff;
+}
+
+.ocr-box {
+  margin-top: 12px;
+  background: var(--ios-card);
+  border-radius: 14px;
+  padding: 12px;
+  border: 1px solid var(--ios-sep);
+}
+
+.ocr-progress-label {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12.5px;
+  margin-bottom: 6px;
+  color: var(--ios-secondary);
+}
+
+.ocr-status-msg {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ios-blue);
+  margin-bottom: 8px;
+}
+
+.ocr-preview-img {
+  width: 100%;
+  max-height: 180px;
+  object-fit: contain;
+  border-radius: 10px;
+  background: #F2F2F7;
+  border: 1px solid var(--ios-sep);
+}
+
+.ocr-controls-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  flex-wrap: wrap;
+}
+
+.ocr-raw-details {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--ios-secondary);
+}
+
+.ocr-raw-details pre {
+  margin: 6px 0 0;
+  padding: 8px;
+  background: var(--ios-bg);
+  border-radius: 8px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 11.5px;
+  color: var(--ios-label);
+}
+
+.paste-box {
+  margin-top: 10px;
+  background: var(--ios-card);
+  border-radius: 14px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.paste-textarea {
+  width: 100%;
+  border: 1px solid var(--ios-sep);
+  border-radius: 10px;
+  padding: 9px;
+  font-family: inherit;
+  font-size: 14px;
+  resize: vertical;
+  outline: none;
+}

@@ -20,7 +20,8 @@ import type {
   TripAnalytics,
 } from './types';
 
-export const STORAGE_KEY = 'tripleger_india_data_v1';
+export const STORAGE_KEY = 'nsn_trip_ledger_data_v1';
+const LEGACY_STORAGE_KEY = 'tripleger_india_data_v1';
 
 export function generateId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 8);
@@ -111,7 +112,7 @@ export function formatDisplayTime(timeStr: string): string {
 
 export function loadAppData(): AppData {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_STORAGE_KEY);
     if (!raw) return createEmptyAppData();
     const parsed = JSON.parse(raw) as Partial<AppData>;
     return normalizeAppData(parsed);
@@ -123,6 +124,7 @@ export function loadAppData(): AppData {
 export function normalizeAppData(raw: Partial<AppData>): AppData {
   const trips = Array.isArray(raw.trips) ? raw.trips : [];
   const expenses = Array.isArray(raw.expenses) ? raw.expenses : [];
+  const journeyEntries = Array.isArray(raw.journeyEntries) ? raw.journeyEntries : [];
   const categories =
     Array.isArray(raw.categories) && raw.categories.length > 0
       ? raw.categories
@@ -148,6 +150,7 @@ export function normalizeAppData(raw: Partial<AppData>): AppData {
     activeTripId,
     trips,
     expenses,
+    journeyEntries,
     categories,
     payers,
     paymentModes,
@@ -495,7 +498,7 @@ export function exportBackupJSON(data: AppData): void {
     type: 'application/json;charset=utf-8;',
   });
   const stamp = getNowDateStr();
-  triggerBlobDownload(blob, `TripLedger_Backup_${stamp}.json`);
+  triggerBlobDownload(blob, `NSN_Trip_Ledger_Backup_${stamp}.json`);
 }
 
 export function parseBackupJSON(text: string): AppData {

@@ -9,7 +9,14 @@ export type TripType =
 
 export type TripStatus = 'active' | 'completed';
 
-export type TabId = 'dashboard' | 'expenses' | 'reports' | 'trips' | 'settings';
+export type TabId = 'dashboard' | 'expenses' | 'journey' | 'reports' | 'trips' | 'settings';
+
+export type JourneyEntrySource =
+  | 'ocr_photo'
+  | 'gps_live'
+  | 'gps_checkpoint'
+  | 'paste_text'
+  | 'manual';
 
 export interface CategoryItem {
   id: string;
@@ -65,6 +72,33 @@ export interface Expense {
   updatedAt: string;
 }
 
+export interface JourneyEntry {
+  id: string;
+  tripId: string;
+  date: string; // YYYY-MM-DD
+  time: string; // HH:MM
+  label: string;
+  source: JourneyEntrySource;
+  isCumulative?: boolean; // true = "From reset", false = "From start" / individual leg
+  distanceKm?: number;
+  gpsDistanceKm?: number;
+  gpsDistanceMode?: 'road' | 'direct';
+  durationMin?: number;
+  avgSpeedKmh?: number;
+  mileageKmpl?: number;
+  consumptionL100?: number;
+  fuelUsedLitres?: number;
+  odometerKm?: number;
+  ambientTempC?: number;
+  lat?: number;
+  lon?: number;
+  accuracyM?: number;
+  place?: string;
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface AppSettings {
   autoCaptureDateTime: boolean;
   autoCaptureLocation: boolean;
@@ -77,6 +111,7 @@ export interface AppData {
   activeTripId: string | null;
   trips: Trip[];
   expenses: Expense[];
+  journeyEntries: JourneyEntry[];
   categories: CategoryItem[];
   payers: PayerItem[];
   paymentModes: PaymentModeItem[];
@@ -146,4 +181,32 @@ export interface TripAnalytics {
   byPaymentMode: PaymentModeBreakdown[];
   byDay: DayBreakdown[];
   recentPlaces: string[];
+}
+
+export interface JourneyGpsPoint {
+  id: string;
+  label: string;
+  place?: string;
+  lat: number;
+  lon: number;
+  date: string;
+  time: string;
+  legKm?: number;
+  legMode?: 'road' | 'direct';
+}
+
+export interface JourneyAnalytics {
+  entryCount: number;
+  totalDistanceKm: number;
+  distanceSourceLabel: string;
+  gpsTotalKm: number;
+  totalDurationMin: number;
+  weightedAvgSpeedKmh: number | null;
+  weightedMileageKmpl: number | null;
+  weightedL100: number | null;
+  estimatedFuelLitres: number | null;
+  fuelExpenseTotal: number;
+  fuelCostPerKm: number | null;
+  tripCostPerKm: number | null;
+  gpsPoints: JourneyGpsPoint[];
 }
