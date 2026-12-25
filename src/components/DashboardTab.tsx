@@ -1,4 +1,4 @@
-import { Car, ChevronRight, MapPin, Pencil, Plus, Sparkles, TrendingUp, Wallet } from 'lucide-react';
+import { Car, ChevronRight, Gauge, MapPin, Pencil, Plus, Sparkles, TrendingUp, Wallet } from 'lucide-react';
 import { TRIP_TYPE_META } from '../defaults';
 import { formatDisplayTime, formatINR, formatShortDate } from '../engine';
 import type {
@@ -7,6 +7,7 @@ import type {
   PayerItem,
   PaymentModeItem,
   TabId,
+  JourneyAnalytics,
   Trip,
   TripAnalytics,
 } from '../types';
@@ -14,6 +15,7 @@ import type {
 interface DashboardTabProps {
   trip: Trip | null;
   analytics: TripAnalytics | null;
+  journeyAnalytics: JourneyAnalytics | null;
   expenses: Expense[];
   categories: CategoryItem[];
   payers: PayerItem[];
@@ -29,6 +31,7 @@ interface DashboardTabProps {
 export function DashboardTab({
   trip,
   analytics,
+  journeyAnalytics,
   expenses,
   categories,
   payers,
@@ -171,10 +174,16 @@ export function DashboardTab({
               <div className="hero-stat-val">
                 {analytics.costPerKm !== null
                   ? `${formatINR(analytics.costPerKm, true)}/km`
+                  : journeyAnalytics && journeyAnalytics.tripCostPerKm !== null
+                  ? `${formatINR(journeyAnalytics.tripCostPerKm, true)}/km`
                   : `${analytics.daysCount}d`}
               </div>
               <div className="hero-stat-lbl">
-                {analytics.totalKm !== null ? `${analytics.totalKm} km` : 'Active Days'}
+                {analytics.totalKm !== null
+                  ? `${analytics.totalKm} km`
+                  : journeyAnalytics && journeyAnalytics.totalDistanceKm > 0
+                  ? `${journeyAnalytics.totalDistanceKm} km`
+                  : 'Active Days'}
               </div>
             </div>
           </div>
@@ -185,6 +194,53 @@ export function DashboardTab({
       <button type="button" className="ios-primary-btn full-width add-cta" onClick={onAddExpense}>
         <Plus size={18} /> Add Expense
       </button>
+
+      {/* Journey & Mileage Snapshot */}
+      {journeyAnalytics && (
+        <div className="ios-section">
+          <div className="ios-section-header">
+            <span>JOURNEY & MILEAGE</span>
+            <button
+              type="button"
+              className="ios-link-btn"
+              onClick={() => onNavigate('journey')}
+            >
+              Open Journey <ChevronRight size={14} />
+            </button>
+          </div>
+          <button
+            type="button"
+            className="journey-snapshot-card"
+            onClick={() => onNavigate('journey')}
+          >
+            <div className="journey-snap-item">
+              <Gauge size={15} className="snap-icon" />
+              <strong>
+                {journeyAnalytics.totalDistanceKm > 0
+                  ? `${journeyAnalytics.totalDistanceKm} km`
+                  : '0 km'}
+              </strong>
+              <span>Distance</span>
+            </div>
+            <div className="journey-snap-item">
+              <strong>
+                {journeyAnalytics.weightedMileageKmpl
+                  ? `${journeyAnalytics.weightedMileageKmpl} km/L`
+                  : '—'}
+              </strong>
+              <span>Mileage</span>
+            </div>
+            <div className="journey-snap-item">
+              <strong>
+                {journeyAnalytics.weightedAvgSpeedKmh
+                  ? `${journeyAnalytics.weightedAvgSpeedKmh} km/h`
+                  : '—'}
+              </strong>
+              <span>Avg Speed</span>
+            </div>
+          </button>
+        </div>
+      )}
 
       {/* Who Spent Summary */}
       {analytics.byPayer.length > 0 && (

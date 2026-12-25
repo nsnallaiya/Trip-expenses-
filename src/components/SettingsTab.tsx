@@ -3,6 +3,7 @@ import {
   ChevronRight,
   CreditCard,
   Download,
+  Map as MapIcon,
   Pencil,
   Plus,
   RotateCcw,
@@ -28,6 +29,7 @@ interface SettingsTabProps {
   onImportJSON: (text: string) => void;
   onLoadSample: () => void;
   onClearAll: () => void;
+  onOpenTrips: () => void;
 }
 
 type MasterPanel = null | 'categories' | 'payers' | 'modes';
@@ -43,6 +45,7 @@ export function SettingsTab({
   onImportJSON,
   onLoadSample,
   onClearAll,
+  onOpenTrips,
 }: SettingsTabProps) {
   const [activePanel, setActivePanel] = useState<MasterPanel>(null);
   const [confirmClear, setConfirmClear] = useState<boolean>(false);
@@ -403,6 +406,20 @@ export function SettingsTab({
   return (
     <div className="page-content">
       {toast && <div className="ios-toast">{toast}</div>}
+
+      {/* Trips Switcher Shortcut */}
+      <div className="ios-section" style={{ marginTop: 4 }}>
+        <div className="ios-grouped-card">
+          <button type="button" className="settings-row-btn" onClick={onOpenTrips}>
+            <span className="settings-icon-badge indigo">
+              <MapIcon size={16} />
+            </span>
+            <span className="settings-row-label">My Trips (Switch / Create)</span>
+            <span className="settings-row-val">{data.trips.length}</span>
+            <ChevronRight size={16} className="chevron" />
+          </button>
+        </div>
+      </div>
 
       {/* Masters Section */}
       <div className="ios-section">
