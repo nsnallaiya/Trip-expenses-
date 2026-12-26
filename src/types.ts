@@ -12,11 +12,14 @@ export type TripStatus = 'active' | 'completed';
 export type TabId = 'dashboard' | 'expenses' | 'journey' | 'reports' | 'trips' | 'settings';
 
 export type JourneyEntrySource =
-  | 'ocr_photo'
-  | 'gps_live'
+  | 'odometer_checkpoint'
   | 'gps_checkpoint'
-  | 'paste_text'
-  | 'manual';
+  | 'gps_live'
+  | 'manual'
+  | 'ocr_photo'
+  | 'paste_text';
+
+export type DrivingCondition = 'highway' | 'city' | 'ghat' | 'mixed';
 
 export interface CategoryItem {
   id: string;
@@ -79,17 +82,25 @@ export interface JourneyEntry {
   time: string; // HH:MM
   label: string;
   source: JourneyEntrySource;
-  isCumulative?: boolean; // true = "From reset", false = "From start" / individual leg
+  // Incremental Odometer & Fuel Inputs
+  odometerKm?: number; // Total car odometer reading (km)
+  consumptionL100?: number; // Fuel consumption up to now (L/100km)
+  mileageKmpl?: number; // Auto-converted km/L (100 / L100)
+  fuelPricePerLitre?: number; // Petrol/diesel rate in INR/litre
+  breakMin?: number; // Optional halt/break minutes excluded from driving speed
+  drivingCondition?: DrivingCondition;
+  isRefuelStop?: boolean;
+  refuelLitres?: number;
+  // Optional/Legacy fields preserved for backward compatibility
+  isCumulative?: boolean;
   distanceKm?: number;
   gpsDistanceKm?: number;
   gpsDistanceMode?: 'road' | 'direct';
   durationMin?: number;
   avgSpeedKmh?: number;
-  mileageKmpl?: number;
-  consumptionL100?: number;
   fuelUsedLitres?: number;
-  odometerKm?: number;
   ambientTempC?: number;
+  // GPS position
   lat?: number;
   lon?: number;
   accuracyM?: number;
@@ -195,18 +206,63 @@ export interface JourneyGpsPoint {
   legMode?: 'road' | 'direct';
 }
 
+export interface ComputedJourneyLeg {
+  entry: JourneyEntry;
+  index: number;
+  prevLabel?: string;
+  legDistanceKm: number;
+  legDistanceSource: 'odometer' | 'gps' | 'manual' | 'start';
+  legGpsKm?: number;
+  odoGpsDiffKm?: number;
+  hasOdoWarning: boolean;
+  cumulativeDistanceKm: number;
+  legElapsedMin: number;
+  legBreakMin: number;
+  legDrivingMin: number;
+  cumulativeElapsedMin: number;
+  cumulativeDrivingMin: number;
+  legAvgSpeedKmh: number | null;
+  cumulativeAvgSpeedKmh: number | null;
+  // Fuel & Cost metrics at this checkpoint
+  effectiveL100: number | null;
+  effectiveKmpl: number | null;
+  effectiveFuelPrice: number | null;
+  runningFuelCostPerKm: number | null; // (L100 / 100) * fuelPrice
+  cumulativeFuelLitres: number | null;
+  cumulativeFuelCostInr: number | null;
+  legImpliedFuelLitres: number | null;
+  legImpliedKmpl: number | null;
+  legFuelCostInr: number | null;
+  legFuelCostPerKm: number | null;
+}
+
 export interface JourneyAnalytics {
   entryCount: number;
+  startOdometerKm: number | null;
+  latestOdometerKm: number | null;
   totalDistanceKm: number;
   distanceSourceLabel: string;
   gpsTotalKm: number;
-  totalDurationMin: number;
-  weightedAvgSpeedKmh: number | null;
-  weightedMileageKmpl: number | null;
-  weightedL100: number | null;
+  totalElapsedMin: number;
+  totalBreakMin: number;
+  totalDrivingMin: number;
+  overallAvgSpeedKmh: number | null;
+  // Latest cumulative fuel economy ("up to now")
+  currentL100: number | null;
+  currentKmpl: number | null;
+  latestFuelPrice: number | null;
+  // Running cost/km based on L/100km & Petrol ₹/L
+  runningFuelCostPerKm: number | null;
   estimatedFuelLitres: number | null;
+  estimatedFuelCostInr: number | null;
+  // Cross-check with actual Expense Ledger
   fuelExpenseTotal: number;
-  fuelCostPerKm: number | null;
+  actualFuelCostPerKm: number | null;
   tripCostPerKm: number | null;
+  // Refuel pump totals
+  totalRefuelLitres: number;
+  pumpMileageKmpl: number | null;
+  // Computed chronological legs & GPS points
+  legs: ComputedJourneyLeg[];
   gpsPoints: JourneyGpsPoint[];
 }

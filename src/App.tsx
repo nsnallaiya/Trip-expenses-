@@ -33,6 +33,7 @@ import {
   calculateGpsLegDistance,
   computeJourneyAnalytics,
   exportJourneyToCSV,
+  exportJourneyToGPX,
   formatDuration,
 } from './journeyEngine';
 import type {
@@ -85,20 +86,14 @@ export default function App() {
     return computeJourneyAnalytics(activeTrip, data.journeyEntries, data.expenses);
   }, [activeTrip, data.journeyEntries, data.expenses]);
 
-  const lastGpsEntry = useMemo(() => {
-    if (!activeTrip) return null;
-    const list = data.journeyEntries
-      .filter(
-        (j) =>
-          j.tripId === activeTrip.id &&
-          typeof j.lat === 'number' &&
-          typeof j.lon === 'number'
-      )
-      .sort((a, b) =>
-        `${b.date} ${b.time} ${b.createdAt}`.localeCompare(`${a.date} ${a.time} ${a.createdAt}`)
-      );
-    return list[0] || null;
-  }, [activeTrip, data.journeyEntries]);
+  const prevJourneyForModal = useMemo(() => {
+    if (!journeyAnalytics || journeyAnalytics.legs.length === 0) return null;
+    if (editingJourney) {
+      const idx = journeyAnalytics.legs.findIndex((l) => l.entry.id === editingJourney.id);
+      return idx > 0 ? journeyAnalytics.legs[idx - 1].entry : null;
+    }
+    return journeyAnalytics.legs[journeyAnalytics.legs.length - 1].entry;
+  }, [journeyAnalytics, editingJourney]);
 
   // --- Expense CRUD ---
   const handleOpenAddExpense = () => {
@@ -462,7 +457,6 @@ export default function App() {
             <JourneyTab
               trip={activeTrip}
               analytics={journeyAnalytics}
-              entries={data.journeyEntries}
               onAddEntry={handleOpenAddJourney}
               onEditEntry={(j) => {
                 setEditingJourney(j);
@@ -471,8 +465,13 @@ export default function App() {
               onQuickSaveEntry={(payload) => handleSaveJourney(payload)}
               onRecalculateRoadDistances={handleRecalculateRoadDistances}
               onExportJourneyCSV={() => {
-                if (activeTrip) {
-                  exportJourneyToCSV(activeTrip, data.journeyEntries);
+                if (activeTrip && journeyAnalytics) {
+                  exportJourneyToCSV(activeTrip, journeyAnalytics);
+                }
+              }}
+              onExportJourneyGPX={() => {
+                if (activeTrip && journeyAnalytics) {
+                  exportJourneyToGPX(activeTrip, journeyAnalytics);
                 }
               }}
             />
@@ -599,7 +598,9 @@ export default function App() {
           <JourneyModal
             tripId={activeTrip.id}
             entry={editingJourney}
-            lastGpsEntry={lastGpsEntry}
+            prevEntry={prevJourneyForModal}
+            firstOdoKm={journeyAnalytics?.startOdometerKm ?? activeTrip.startOdometer ?? null}
+            lastFuelPrice={journeyAnalytics?.latestFuelPrice ?? null}
             onClose={() => {
               setJourneyModalOpen(false);
               setEditingJourney(null);
@@ -707,40 +708,91 @@ export default function App() {
 
           {journeyAnalytics && journeyAnalytics.entryCount > 0 && (
             <>
-              <h3>Journey & Mileage Summary</h3>
+              <h3>Journey, Odometer &amp; Fuel Cost Summary</h3>
               <table className="print-table">
                 <thead>
                   <tr>
                     <th>Total Distance</th>
-                    <th>Avg Mileage</th>
-                    <th>Avg Speed</th>
-                    <th>Drive Time</th>
-                    <th className="num">Est. Fuel / Cost per km</th>
+                    <th>Mileage (km/L)</th>
+                    <th>Avg Speed &amp; Time</th>
+                    <th>Petrol Rate</th>
+                    <th className="num">Fuel Cost / km</th>
                   </tr>
                 </thead>
                 <tbody>
                   <tr>
-                    <td>{journeyAnalytics.totalDistanceKm} km</td>
                     <td>
-                      {journeyAnalytics.weightedMileageKmpl
-                        ? `${journeyAnalytics.weightedMileageKmpl} km/L (${journeyAnalytics.weightedL100} L/100km)`
-                        : '—'}
-                    </td>
-                    <td>
-                      {journeyAnalytics.weightedAvgSpeedKmh
-                        ? `${journeyAnalytics.weightedAvgSpeedKmh} km/h`
-                        : '—'}
-                    </td>
-                    <td>{formatDuration(journeyAnalytics.totalDurationMin)}</td>
-                    <td className="num">
-                      {journeyAnalytics.estimatedFuelLitres
-                        ? `${journeyAnalytics.estimatedFuelLitres} L`
-                        : '—'}
-                      {journeyAnalytics.fuelCostPerKm
-                        ? ` · ${formatINR(journeyAnalytics.fuelCostPerKm, true)}/km`
+                      {journeyAnalytics.totalDistanceKm} km
+                      {journeyAnalytics.startOdometerKm !== null &&
+                      journeyAnalytics.latestOdometerKm !== null
+                        ? ` (${journeyAnalytics.startOdometerKm} → ${journeyAnalytics.latestOdometerKm})`
                         : ''}
                     </td>
+                    <td>
+                      {journeyAnalytics.currentKmpl !== null
+                        ? `${journeyAnalytics.currentKmpl} km/L (${journeyAnalytics.currentL100} L/100km)`
+                        : '—'}
+                    </td>
+                    <td>
+                      {journeyAnalytics.overallAvgSpeedKmh !== null
+                        ? `${journeyAnalytics.overallAvgSpeedKmh} km/h`
+                        : '—'}{' '}
+                      · {formatDuration(journeyAnalytics.totalDrivingMin)}
+                    </td>
+                    <td>
+                      {journeyAnalytics.latestFuelPrice !== null
+                        ? `${formatINR(journeyAnalytics.latestFuelPrice, true)}/L`
+                        : '—'}
+                    </td>
+                    <td className="num">
+                      {journeyAnalytics.runningFuelCostPerKm !== null
+                        ? `${formatINR(journeyAnalytics.runningFuelCostPerKm, true)}/km`
+                        : '—'}
+                    </td>
                   </tr>
+                </tbody>
+              </table>
+
+              <table className="print-table">
+                <thead>
+                  <tr>
+                    <th># &amp; Checkpoint</th>
+                    <th>Time</th>
+                    <th>Odometer</th>
+                    <th>Leg km / Speed</th>
+                    <th>L/100km → km/L</th>
+                    <th className="num">Fuel ₹/km</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {journeyAnalytics.legs.map((leg) => (
+                    <tr key={leg.entry.id}>
+                      <td>
+                        #{leg.index + 1} {leg.entry.label}
+                      </td>
+                      <td>
+                        {leg.entry.date} {formatDisplayTime(leg.entry.time)}
+                      </td>
+                      <td>{leg.entry.odometerKm ?? '—'}</td>
+                      <td>
+                        {leg.index === 0
+                          ? 'Start'
+                          : `+${leg.legDistanceKm} km${
+                              leg.legAvgSpeedKmh ? ` · ${leg.legAvgSpeedKmh} km/h` : ''
+                            }`}
+                      </td>
+                      <td>
+                        {leg.effectiveKmpl !== null
+                          ? `${leg.effectiveL100} → ${leg.effectiveKmpl}`
+                          : '—'}
+                      </td>
+                      <td className="num">
+                        {leg.runningFuelCostPerKm !== null
+                          ? formatINR(leg.runningFuelCostPerKm, true)
+                          : '—'}
+                      </td>
+                    </tr>
+                  ))}
                 </tbody>
               </table>
             </>

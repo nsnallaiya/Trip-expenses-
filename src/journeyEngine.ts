@@ -1,5 +1,7 @@
 import { getNowDateStr } from './engine';
 import type {
+  ComputedJourneyLeg,
+  DrivingCondition,
   Expense,
   JourneyAnalytics,
   JourneyEntry,
@@ -7,19 +9,15 @@ import type {
   Trip,
 } from './types';
 
-export type CropPreset = 'full' | 'left_speedo' | 'center';
-
-export interface ParsedDashboardMetrics {
-  isCumulative: boolean;
-  distanceKm?: number;
-  durationMin?: number;
-  avgSpeedKmh?: number;
-  consumptionL100?: number;
-  mileageKmpl?: number;
-  fuelUsedLitres?: number;
-  ambientTempC?: number;
-  odometerKm?: number;
-}
+export const DRIVING_CONDITION_META: Record<
+  DrivingCondition,
+  { label: string; emoji: string }
+> = {
+  highway: { label: 'Highway', emoji: '🛣️' },
+  city: { label: 'City', emoji: '🏙️' },
+  ghat: { label: 'Hill / Ghat', emoji: '⛰️' },
+  mixed: { label: 'Mixed', emoji: '🔀' },
+};
 
 export function round2(val: number): number {
   return Math.round(val * 100) / 100;
@@ -39,8 +37,31 @@ export function kmplToL100(kmpl: number): number {
   return round2(100 / kmpl);
 }
 
-export function formatDuration(totalMin?: number): string {
-  if (totalMin === undefined || !Number.isFinite(totalMin) || totalMin <= 0) return '—';
+/**
+ * Calculates fuel running cost per km (INR/km) from L/100km and petrol price per litre.
+ * Example: 9 L/100km at ₹102.50/L -> (9 / 100) * 102.50 = ₹9.23/km.
+ */
+export function calcFuelCostPerKm(
+  consumptionL100: number | undefined | null,
+  fuelPricePerLitre: number | undefined | null
+): number | null {
+  if (
+    consumptionL100 === undefined ||
+    consumptionL100 === null ||
+    fuelPricePerLitre === undefined ||
+    fuelPricePerLitre === null
+  ) {
+    return null;
+  }
+  if (!Number.isFinite(consumptionL100) || consumptionL100 <= 0) return null;
+  if (!Number.isFinite(fuelPricePerLitre) || fuelPricePerLitre <= 0) return null;
+  return round2((consumptionL100 / 100) * fuelPricePerLitre);
+}
+
+export function formatDuration(totalMin?: number | null): string {
+  if (totalMin === undefined || totalMin === null || !Number.isFinite(totalMin) || totalMin <= 0) {
+    return '—';
+  }
   const rounded = Math.round(totalMin);
   const h = Math.floor(rounded / 60);
   const m = rounded % 60;
@@ -49,36 +70,25 @@ export function formatDuration(totalMin?: number): string {
   return `${h}h ${String(m).padStart(2, '0')}m`;
 }
 
-export function formatDurationInput(totalMin?: number): string {
-  if (totalMin === undefined || !Number.isFinite(totalMin) || totalMin <= 0) return '';
-  const rounded = Math.round(totalMin);
-  const h = Math.floor(rounded / 60);
-  const m = rounded % 60;
-  return `${h}:${String(m).padStart(2, '0')}`;
+export function parseDateTimeMs(dateStr: string, timeStr: string): number | null {
+  if (!dateStr) return null;
+  const safeTime = timeStr && timeStr.includes(':') ? timeStr : '00:00';
+  const dt = new Date(`${dateStr}T${safeTime}:00`);
+  const ms = dt.getTime();
+  return Number.isNaN(ms) ? null : ms;
 }
 
-export function parseDurationInput(raw: string): number | undefined {
-  const s = raw.trim();
-  if (!s) return undefined;
-  const colon = s.match(/^(\d{1,3})\s*[:.]\s*(\d{1,2})$/);
-  if (colon) {
-    const h = parseInt(colon[1], 10);
-    const m = parseInt(colon[2], 10);
-    if (Number.isFinite(h) && Number.isFinite(m) && m < 60) {
-      return h * 60 + m;
-    }
-  }
-  const hm = s.match(/^(\d{1,3})\s*h(?:\s*(\d{1,2})\s*m?)?$/i);
-  if (hm) {
-    const h = parseInt(hm[1], 10);
-    const m = hm[2] ? parseInt(hm[2], 10) : 0;
-    return h * 60 + m;
-  }
-  const onlyNum = parseFloat(s);
-  if (Number.isFinite(onlyNum) && onlyNum > 0) {
-    return Math.round(onlyNum);
-  }
-  return undefined;
+export function diffMinutes(
+  dateA: string,
+  timeA: string,
+  dateB: string,
+  timeB: string
+): number {
+  const msA = parseDateTimeMs(dateA, timeA);
+  const msB = parseDateTimeMs(dateB, timeB);
+  if (msA === null || msB === null) return 0;
+  const delta = Math.round((msB - msA) / 60000);
+  return delta > 0 ? delta : 0;
 }
 
 /**
@@ -218,264 +228,14 @@ export async function captureCurrentGpsCheckpoint(): Promise<{
 }
 
 /**
- * Preprocesses a dashboard/cluster photo strictly in memory (never saved).
- * Crops to selected preset, converts to grayscale, stretches contrast, and optionally
- * inverts dark-background white-text LCD clusters into black-on-white for high OCR accuracy.
- */
-export async function preprocessDashboardPhoto(
-  file: File,
-  options: { cropPreset: CropPreset; invertDarkScreen: boolean }
-): Promise<string> {
-  const objectUrl = URL.createObjectURL(file);
-  try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error('Could not decode photo. Try JPG/PNG or iPhone camera.'));
-      el.src = objectUrl;
-    });
-
-    const sw = img.naturalWidth || img.width;
-    const sh = img.naturalHeight || img.height;
-
-    let sx = 0;
-    let sy = 0;
-    let cw = sw;
-    let ch = sh;
-
-    if (options.cropPreset === 'left_speedo') {
-      // Ideal for wide steering-wheel shots (e.g., Mercedes W212 speedometer LCD on left-center)
-      sx = Math.round(sw * 0.18);
-      sy = Math.round(sh * 0.30);
-      cw = Math.round(sw * 0.34);
-      ch = Math.round(sh * 0.38);
-    } else if (options.cropPreset === 'center') {
-      // Ideal for centered car MID displays
-      sx = Math.round(sw * 0.22);
-      sy = Math.round(sh * 0.22);
-      cw = Math.round(sw * 0.56);
-      ch = Math.round(sh * 0.56);
-    }
-
-    const maxDim = 1100;
-    const scale = Math.min(1.6, maxDim / Math.max(cw, ch));
-    const tw = Math.max(240, Math.round(cw * scale));
-    const th = Math.max(160, Math.round(ch * scale));
-
-    const canvas = document.createElement('canvas');
-    canvas.width = tw;
-    canvas.height = th;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      throw new Error('Canvas 2D context unavailable.');
-    }
-
-    ctx.drawImage(img, sx, sy, cw, ch, 0, 0, tw, th);
-
-    const imgData = ctx.getImageData(0, 0, tw, th);
-    const d = imgData.data;
-
-    // Pass 1: find luminance range for adaptive contrast stretching
-    let minL = 255;
-    let maxL = 0;
-    for (let i = 0; i < d.length; i += 4) {
-      const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-      if (lum < minL) minL = lum;
-      if (lum > maxL) maxL = lum;
-    }
-    const span = Math.max(20, maxL - minL);
-
-    // Pass 2: grayscale + contrast boost + optional dark-LCD inversion
-    for (let i = 0; i < d.length; i += 4) {
-      const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-      let norm = ((lum - minL) / span) * 255;
-      // Gently push mid-high contrast so LCD digits pop crisply
-      norm = (norm - 128) * 1.45 + 128;
-      norm = Math.max(0, Math.min(255, norm));
-
-      if (options.invertDarkScreen) {
-        norm = 255 - norm;
-      }
-
-      d[i] = norm;
-      d[i + 1] = norm;
-      d[i + 2] = norm;
-      d[i + 3] = 255;
-    }
-
-    ctx.putImageData(imgData, 0, 0);
-    return canvas.toDataURL('image/png');
-  } finally {
-    URL.revokeObjectURL(objectUrl);
-  }
-}
-
-/**
- * Runs 100% browser-side OCR using Tesseract.js (WebAssembly, no API key).
- * Lazy-loaded on demand so initial app load remains instant.
- */
-export async function runDashboardOcr(
-  preprocessedDataUrl: string,
-  onProgress?: (pct: number, status: string) => void
-): Promise<{ rawText: string; parsed: ParsedDashboardMetrics }> {
-  onProgress?.(5, 'Loading on-device OCR engine...');
-  const tesseractMod = await import('tesseract.js');
-  const worker = await tesseractMod.createWorker('eng', undefined, {
-    logger: (msg) => {
-      const pct = Math.round((msg.progress || 0) * 100);
-      if (msg.status === 'loading tesseract core' || msg.status === 'loading language traineddata') {
-        onProgress?.(
-          Math.min(55, Math.max(10, Math.round(pct * 0.55))),
-          'Downloading English OCR pack (cached once)...'
-        );
-      } else if (msg.status === 'recognizing text') {
-        onProgress?.(55 + Math.round(pct * 0.45), 'Reading dashboard digits...');
-      }
-    },
-  });
-
-  try {
-    const result = await worker.recognize(preprocessedDataUrl);
-    const rawText = (result.data.text || '').trim();
-    const parsed = parseDashboardText(rawText);
-    onProgress?.(100, 'Done');
-    return { rawText, parsed };
-  } finally {
-    await worker.terminate();
-  }
-}
-
-/**
- * Parses trip computer text from OCR or pasted iPhone Live Text.
- * Supports Mercedes ("From start" / "From reset", l/100km), European & Indian MIDs (km/L, kmpl).
- */
-export function parseDashboardText(rawText: string): ParsedDashboardMetrics {
-  const text = rawText.replace(/\r/g, '\n');
-  const lower = text.toLowerCase();
-
-  const isCumulative =
-    lower.includes('from reset') ||
-    lower.includes('since reset') ||
-    lower.includes('trip b');
-
-  // 1. Consumption L/100km (handles common OCR confusions like 7.6 1/100km, 7.6 I/100km, 7.6 /100km)
-  let consumptionL100: number | undefined;
-  const mL100 = text.match(/(\d{1,2}(?:[.,]\d{1,2})?)\s*[lI1|]?\s*\/\s*100\s*k?m/i);
-  if (mL100) {
-    const val = parseFloat(mL100[1].replace(',', '.'));
-    if (Number.isFinite(val) && val >= 1 && val <= 50) {
-      consumptionL100 = round2(val);
-    }
-  }
-
-  // 2. Mileage km/L or kmpl
-  let mileageKmpl: number | undefined;
-  const mKmpl = text.match(/(\d{1,2}(?:[.,]\d{1,2})?)\s*(?:km\s*\/\s*[lI1]|kmpl|kpl)/i);
-  if (mKmpl) {
-    const val = parseFloat(mKmpl[1].replace(',', '.'));
-    if (Number.isFinite(val) && val >= 1 && val <= 60) {
-      mileageKmpl = round2(val);
-    }
-  }
-
-  if (consumptionL100 && !mileageKmpl) {
-    mileageKmpl = l100ToKmpl(consumptionL100);
-  } else if (mileageKmpl && !consumptionL100) {
-    consumptionL100 = kmplToL100(mileageKmpl);
-  }
-
-  // 3. Average speed km/h
-  let avgSpeedKmh: number | undefined;
-  const mSpd = text.match(/(\d{1,3}(?:[.,]\d)?)\s*(?:km\s*\/\s*h|kmph|km\/hr|kph)/i);
-  if (mSpd) {
-    const val = parseFloat(mSpd[1].replace(',', '.'));
-    if (Number.isFinite(val) && val >= 1 && val <= 260) {
-      avgSpeedKmh = round1(val);
-    }
-  }
-
-  // 4. Driving duration (0:45 h, 1:25h, 2h 15m, 45 min)
-  let durationMin: number | undefined;
-  const mHmH = text.match(/(\d{1,2})\s*[:.]\s*(\d{2})\s*h\b/i);
-  const mHmPlain = !mHmH ? text.match(/\b(\d{1,2})\s*:\s*(\d{2})\b/) : null;
-  const mHm = mHmH || mHmPlain;
-  if (mHm) {
-    const h = parseInt(mHm[1], 10);
-    const m = parseInt(mHm[2], 10);
-    if (Number.isFinite(h) && Number.isFinite(m) && m < 60) {
-      durationMin = h * 60 + m;
-    }
-  } else {
-    const mHrMin = text.match(/(\d{1,2})\s*h(?:rs?|ours?)?\s*(\d{1,2})?\s*m?/i);
-    if (mHrMin) {
-      const h = parseInt(mHrMin[1], 10);
-      const m = mHrMin[2] ? parseInt(mHrMin[2], 10) : 0;
-      durationMin = h * 60 + m;
-    } else {
-      const mMin = text.match(/(\d{1,4})\s*(?:min|mins)\b/i);
-      if (mMin) {
-        durationMin = parseInt(mMin[1], 10);
-      }
-    }
-  }
-
-  // 5. Distance km (strip out l/100km, km/h, km/l tokens first)
-  const stripped = text
-    .replace(/\d+(?:[.,]\d+)?\s*[lI1|]?\s*\/\s*100\s*k?m/gi, ' ')
-    .replace(/\d+(?:[.,]\d+)?\s*(?:km\s*\/\s*h|kmph|km\/hr|kph|km\s*\/\s*[lI1]|kmpl|kpl)/gi, ' ');
-
-  let distanceKm: number | undefined;
-  let odometerKm: number | undefined;
-  const kmRegex = /(\d{1,6}(?:[.,]\d{1,2})?)\s*km\b/gi;
-  let match: RegExpExecArray | null = kmRegex.exec(stripped);
-  while (match !== null) {
-    const val = parseFloat(match[1].replace(',', '.'));
-    if (Number.isFinite(val) && val >= 0.1) {
-      if (val >= 10000 && !odometerKm) {
-        odometerKm = Math.round(val);
-      } else if (val < 10000 && distanceKm === undefined) {
-        distanceKm = round1(val);
-      }
-    }
-    match = kmRegex.exec(stripped);
-  }
-
-  // 6. Ambient temperature (e.g., 30.5°C)
-  let ambientTempC: number | undefined;
-  const mTemp = text.match(/(-?\d{1,2}(?:[.,]\d)?)\s*[°º]?\s*C\b/);
-  if (mTemp) {
-    const val = parseFloat(mTemp[1].replace(',', '.'));
-    if (Number.isFinite(val) && val >= -15 && val <= 60) {
-      ambientTempC = round1(val);
-    }
-  }
-
-  // Cross-fill avg speed or estimated fuel consumed
-  if (distanceKm && durationMin && durationMin > 0 && !avgSpeedKmh) {
-    avgSpeedKmh = round1(distanceKm / (durationMin / 60));
-  }
-
-  let fuelUsedLitres: number | undefined;
-  if (distanceKm && mileageKmpl && mileageKmpl > 0) {
-    fuelUsedLitres = round2(distanceKm / mileageKmpl);
-  }
-
-  return {
-    isCumulative,
-    distanceKm,
-    durationMin,
-    avgSpeedKmh,
-    consumptionL100,
-    mileageKmpl,
-    fuelUsedLitres,
-    ambientTempC,
-    odometerKm,
-  };
-}
-
-/**
- * Computes trip-level journey analytics: total distance, GPS road/direct distance,
- * weighted mileage (km/L & L/100km), weighted avg speed, estimated fuel, and Fuel ₹/km.
+ * Computes incremental leg-by-leg & cumulative journey analytics:
+ * - Odometer distance between checkpoints & total distance
+ * - Elapsed time, break time, driving time, and average speed between places
+ * - Cumulative fuel consumption (L/100km) -> km/L conversion
+ * - Petrol price (₹/L) carry-forward & live Running Cost/km
+ * - Segment implied fuel & mileage between stops
+ * - GPS road/direct distance & Odometer vs GPS variance
+ * - Cross-check with actual Expenses tab fuel & total trip cost/km
  */
 export function computeJourneyAnalytics(
   trip: Trip,
@@ -494,39 +254,59 @@ export function computeJourneyAnalytics(
     .filter((e) => e.categoryId === 'cat_fuel')
     .reduce((s, e) => s + e.amount, 0);
 
-  // Separate individual legs ("From start") vs cumulative ("From reset")
-  const legs = entries.filter((e) => !e.isCumulative);
-  const cumulative = entries.filter((e) => e.isCumulative);
-
-  const legsDistanceSum = legs.reduce((s, e) => s + (e.distanceKm || 0), 0);
-  const maxCumulativeDist = cumulative.reduce(
-    (max, e) => Math.max(max, e.distanceKm || 0),
-    0
-  );
-
-  // Odometer span across entries or trip settings
-  const odos: number[] = [];
-  if (typeof trip.startOdometer === 'number') odos.push(trip.startOdometer);
-  if (typeof trip.endOdometer === 'number') odos.push(trip.endOdometer);
-  for (const e of entries) {
-    if (typeof e.odometerKm === 'number') odos.push(e.odometerKm);
-  }
-  const odoSpan = odos.length >= 2 ? Math.max(...odos) - Math.min(...odos) : 0;
-
-  // GPS points & GPS distance sum
+  const legs: ComputedJourneyLeg[] = [];
   const gpsPoints: JourneyGpsPoint[] = [];
+
+  let startOdo: number | null =
+    typeof trip.startOdometer === 'number' && trip.startOdometer > 0 ? trip.startOdometer : null;
+  let lastOdo: number | null = null;
+  let lastEntry: JourneyEntry | null = null;
+  let firstEntry: JourneyEntry | null = null;
+
+  let runningCumDist = 0;
+  let runningCumElapsedMin = 0;
+  let runningCumBreakMin = 0;
+  let runningCumDrivingMin = 0;
   let gpsTotalKm = 0;
-  for (const e of entries) {
-    if (typeof e.lat === 'number' && typeof e.lon === 'number') {
-      let legKm = e.gpsDistanceKm;
-      let legMode = e.gpsDistanceMode;
-      if (legKm === undefined && gpsPoints.length > 0) {
-        const prev = gpsPoints[gpsPoints.length - 1];
-        legKm = round1(haversineKm(prev.lat, prev.lon, e.lat, e.lon));
-        legMode = 'direct';
+
+  let carriedFuelPrice: number | null = null;
+  let latestL100: number | null = null;
+  let latestKmpl: number | null = null;
+  let prevCumFuelLitres = 0;
+  let totalRefuelLitres = 0;
+
+  for (let i = 0; i < entries.length; i += 1) {
+    const e = entries[i];
+    if (i === 0) {
+      firstEntry = e;
+    }
+
+    if (typeof e.odometerKm === 'number' && e.odometerKm > 0) {
+      if (startOdo === null) {
+        startOdo = e.odometerKm;
       }
-      if (typeof legKm === 'number' && legKm > 0) {
-        gpsTotalKm += legKm;
+    }
+
+    if (typeof e.fuelPricePerLitre === 'number' && e.fuelPricePerLitre > 0) {
+      carriedFuelPrice = round2(e.fuelPricePerLitre);
+    }
+
+    if (typeof e.refuelLitres === 'number' && e.refuelLitres > 0) {
+      totalRefuelLitres += e.refuelLitres;
+    }
+
+    // GPS leg distance & points
+    let legGpsKm: number | undefined;
+    let legGpsMode = e.gpsDistanceMode;
+    if (typeof e.lat === 'number' && typeof e.lon === 'number') {
+      if (gpsPoints.length > 0) {
+        const prevPt = gpsPoints[gpsPoints.length - 1];
+        legGpsKm =
+          typeof e.gpsDistanceKm === 'number' && e.gpsDistanceKm >= 0
+            ? round1(e.gpsDistanceKm)
+            : round1(haversineKm(prevPt.lat, prevPt.lon, e.lat, e.lon));
+        if (!legGpsMode) legGpsMode = 'direct';
+        gpsTotalKm += legGpsKm;
       }
       gpsPoints.push({
         id: e.id,
@@ -536,88 +316,230 @@ export function computeJourneyAnalytics(
         lon: e.lon,
         date: e.date,
         time: e.time,
-        legKm,
-        legMode,
+        legKm: legGpsKm,
+        legMode: legGpsMode,
       });
     }
+
+    // Leg Distance (Odometer first -> manual distance -> GPS distance)
+    let legDistanceKm = 0;
+    let legDistanceSource: ComputedJourneyLeg['legDistanceSource'] = i === 0 ? 'start' : 'manual';
+    let hasOdoWarning = false;
+
+    if (typeof e.odometerKm === 'number' && e.odometerKm > 0) {
+      if (lastOdo !== null) {
+        const delta = round1(e.odometerKm - lastOdo);
+        if (delta < 0) {
+          hasOdoWarning = true;
+          legDistanceKm = 0;
+        } else {
+          legDistanceKm = delta;
+          legDistanceSource = 'odometer';
+        }
+      } else if (i === 0 && typeof trip.startOdometer === 'number' && e.odometerKm > trip.startOdometer) {
+        legDistanceKm = round1(e.odometerKm - trip.startOdometer);
+        legDistanceSource = 'odometer';
+      } else {
+        legDistanceSource = 'start';
+      }
+      lastOdo = e.odometerKm;
+    } else if (typeof e.distanceKm === 'number' && e.distanceKm > 0) {
+      legDistanceKm = round1(e.distanceKm);
+      legDistanceSource = 'manual';
+    } else if (typeof legGpsKm === 'number' && legGpsKm > 0) {
+      legDistanceKm = legGpsKm;
+      legDistanceSource = 'gps';
+    }
+
+    // Cumulative Distance
+    if (
+      typeof e.odometerKm === 'number' &&
+      e.odometerKm > 0 &&
+      startOdo !== null &&
+      e.odometerKm >= startOdo
+    ) {
+      runningCumDist = round1(e.odometerKm - startOdo);
+    } else {
+      runningCumDist = round1(runningCumDist + legDistanceKm);
+    }
+
+    const odoGpsDiffKm =
+      legDistanceSource === 'odometer' && legDistanceKm > 0 && typeof legGpsKm === 'number' && legGpsKm > 0
+        ? round1(legDistanceKm - legGpsKm)
+        : undefined;
+
+    // Leg Elapsed, Break & Driving Time
+    let legElapsedMin = 0;
+    if (lastEntry) {
+      legElapsedMin = diffMinutes(lastEntry.date, lastEntry.time, e.date, e.time);
+    }
+    if (legElapsedMin === 0 && typeof e.durationMin === 'number' && e.durationMin > 0) {
+      legElapsedMin = Math.round(e.durationMin);
+    }
+
+    const legBreakMin =
+      typeof e.breakMin === 'number' && e.breakMin > 0 ? Math.round(e.breakMin) : 0;
+    const legDrivingMin =
+      legElapsedMin > 0
+        ? Math.max(1, legElapsedMin - Math.min(legBreakMin, Math.max(0, legElapsedMin - 1)))
+        : 0;
+
+    runningCumElapsedMin += legElapsedMin;
+    runningCumBreakMin += legBreakMin;
+    runningCumDrivingMin += legDrivingMin;
+
+    // Also cross-check overall elapsed from firstEntry timestamp when continuous
+    if (firstEntry && i > 0) {
+      const spanMin = diffMinutes(firstEntry.date, firstEntry.time, e.date, e.time);
+      if (spanMin > runningCumElapsedMin) {
+        runningCumElapsedMin = spanMin;
+      }
+    }
+
+    // Speeds
+    const legAvgSpeedKmh =
+      legDistanceKm > 0 && legDrivingMin > 0
+        ? round1(legDistanceKm / (legDrivingMin / 60))
+        : typeof e.avgSpeedKmh === 'number' && e.avgSpeedKmh > 0
+        ? round1(e.avgSpeedKmh)
+        : null;
+
+    const cumulativeAvgSpeedKmh =
+      runningCumDist > 0 && runningCumDrivingMin > 0
+        ? round1(runningCumDist / (runningCumDrivingMin / 60))
+        : null;
+
+    // Consumption (L/100km up to now) & km/L conversion
+    let effectiveL100: number | null = null;
+    let effectiveKmpl: number | null = null;
+    if (typeof e.consumptionL100 === 'number' && e.consumptionL100 > 0) {
+      effectiveL100 = round2(e.consumptionL100);
+      effectiveKmpl = l100ToKmpl(effectiveL100);
+    } else if (typeof e.mileageKmpl === 'number' && e.mileageKmpl > 0) {
+      effectiveKmpl = round2(e.mileageKmpl);
+      effectiveL100 = kmplToL100(effectiveKmpl);
+    }
+
+    if (effectiveL100 !== null && effectiveKmpl !== null) {
+      latestL100 = effectiveL100;
+      latestKmpl = effectiveKmpl;
+    }
+
+    const runningFuelCostPerKm = calcFuelCostPerKm(effectiveL100, carriedFuelPrice);
+
+    // Cumulative Fuel Burned up to this checkpoint
+    const cumulativeFuelLitres =
+      effectiveL100 !== null && runningCumDist > 0
+        ? round2((runningCumDist * effectiveL100) / 100)
+        : null;
+
+    const cumulativeFuelCostInr =
+      cumulativeFuelLitres !== null && carriedFuelPrice !== null
+        ? round2(cumulativeFuelLitres * carriedFuelPrice)
+        : null;
+
+    // Segment / Leg implied fuel & cost between previous stop and this stop
+    let legImpliedFuelLitres: number | null = null;
+    let legImpliedKmpl: number | null = null;
+    let legFuelCostInr: number | null = null;
+    let legFuelCostPerKm: number | null = null;
+
+    if (legDistanceKm > 0 && effectiveL100 !== null) {
+      if (cumulativeFuelLitres !== null) {
+        const deltaFuel = round2(cumulativeFuelLitres - prevCumFuelLitres);
+        if (deltaFuel > 0.05) {
+          legImpliedFuelLitres = deltaFuel;
+          legImpliedKmpl = round2(legDistanceKm / deltaFuel);
+          if (carriedFuelPrice !== null) {
+            legFuelCostInr = round2(deltaFuel * carriedFuelPrice);
+            legFuelCostPerKm = round2(legFuelCostInr / legDistanceKm);
+          }
+        } else {
+          // Fallback to current cumulative rate if averaging lag causes tiny/zero delta
+          const estFuel = round2((legDistanceKm * effectiveL100) / 100);
+          legImpliedFuelLitres = estFuel;
+          legImpliedKmpl = effectiveKmpl;
+          if (carriedFuelPrice !== null) {
+            legFuelCostInr = round2(estFuel * carriedFuelPrice);
+            legFuelCostPerKm = runningFuelCostPerKm;
+          }
+        }
+        prevCumFuelLitres = cumulativeFuelLitres;
+      }
+    }
+
+    legs.push({
+      entry: e,
+      index: i,
+      prevLabel: lastEntry?.label,
+      legDistanceKm,
+      legDistanceSource,
+      legGpsKm,
+      odoGpsDiffKm,
+      hasOdoWarning,
+      cumulativeDistanceKm: runningCumDist,
+      legElapsedMin,
+      legBreakMin,
+      legDrivingMin,
+      cumulativeElapsedMin: runningCumElapsedMin,
+      cumulativeDrivingMin: runningCumDrivingMin,
+      legAvgSpeedKmh,
+      cumulativeAvgSpeedKmh,
+      effectiveL100,
+      effectiveKmpl,
+      effectiveFuelPrice: carriedFuelPrice,
+      runningFuelCostPerKm,
+      cumulativeFuelLitres,
+      cumulativeFuelCostInr,
+      legImpliedFuelLitres,
+      legImpliedKmpl,
+      legFuelCostInr,
+      legFuelCostPerKm,
+    });
+
+    lastEntry = e;
   }
+
   gpsTotalKm = round1(gpsTotalKm);
 
-  // Pick the most accurate total trip distance
-  let totalDistanceKm = 0;
-  let distanceSourceLabel = 'No distance logged';
-  if (legsDistanceSum > 0) {
-    totalDistanceKm = round1(legsDistanceSum);
-    distanceSourceLabel = 'From journey legs';
-  } else if (maxCumulativeDist > 0) {
-    totalDistanceKm = round1(maxCumulativeDist);
-    distanceSourceLabel = 'From reset reading';
+  // Determine headline total distance
+  let totalDistanceKm = runningCumDist;
+  let distanceSourceLabel = 'No readings yet';
+  if (startOdo !== null && lastOdo !== null && lastOdo > startOdo) {
+    totalDistanceKm = round1(lastOdo - startOdo);
+    distanceSourceLabel = 'Odometer readings';
+  } else if (runningCumDist > 0) {
+    distanceSourceLabel = 'Logged legs';
   } else if (gpsTotalKm > 0) {
     totalDistanceKm = gpsTotalKm;
-    distanceSourceLabel = 'From GPS coordinates';
-  } else if (odoSpan > 0) {
-    totalDistanceKm = round1(odoSpan);
-    distanceSourceLabel = 'From odometer';
+    distanceSourceLabel = 'GPS coordinates';
+  } else if (
+    typeof trip.startOdometer === 'number' &&
+    typeof trip.endOdometer === 'number' &&
+    trip.endOdometer > trip.startOdometer
+  ) {
+    totalDistanceKm = round1(trip.endOdometer - trip.startOdometer);
+    distanceSourceLabel = 'Trip odometer';
   }
 
-  // Duration & Weighted Speed / Mileage
-  const metricSet = legs.length > 0 ? legs : cumulative.slice(-1);
-  const totalDurationMin = metricSet.reduce((s, e) => s + (e.durationMin || 0), 0);
-
-  let weightedSpeedNum = 0;
-  let weightedSpeedDen = 0;
-  let totalFuelLitres = 0;
-  let fuelWeightedDist = 0;
-
-  for (const e of metricSet) {
-    const dist = e.distanceKm || e.gpsDistanceKm || 0;
-    if (e.avgSpeedKmh && e.avgSpeedKmh > 0) {
-      const weight = e.durationMin && e.durationMin > 0 ? e.durationMin : Math.max(1, dist);
-      weightedSpeedNum += e.avgSpeedKmh * weight;
-      weightedSpeedDen += weight;
-    }
-    const fuel =
-      e.fuelUsedLitres && e.fuelUsedLitres > 0
-        ? e.fuelUsedLitres
-        : dist > 0 && e.mileageKmpl && e.mileageKmpl > 0
-        ? dist / e.mileageKmpl
-        : 0;
-    if (fuel > 0 && dist > 0) {
-      totalFuelLitres += fuel;
-      fuelWeightedDist += dist;
-    }
-  }
-
-  let weightedAvgSpeedKmh: number | null = null;
-  if (totalDistanceKm > 0 && totalDurationMin > 0 && legsDistanceSum > 0) {
-    weightedAvgSpeedKmh = round1(legsDistanceSum / (totalDurationMin / 60));
-  } else if (weightedSpeedDen > 0) {
-    weightedAvgSpeedKmh = round1(weightedSpeedNum / weightedSpeedDen);
-  }
-
-  let weightedMileageKmpl: number | null = null;
-  let weightedL100: number | null = null;
-  if (fuelWeightedDist > 0 && totalFuelLitres > 0) {
-    weightedMileageKmpl = round2(fuelWeightedDist / totalFuelLitres);
-    weightedL100 = kmplToL100(weightedMileageKmpl);
-  } else {
-    const mileageEntries = metricSet.filter((e) => e.mileageKmpl && e.mileageKmpl > 0);
-    if (mileageEntries.length > 0) {
-      const avg =
-        mileageEntries.reduce((s, e) => s + (e.mileageKmpl || 0), 0) / mileageEntries.length;
-      weightedMileageKmpl = round2(avg);
-      weightedL100 = kmplToL100(weightedMileageKmpl);
-    }
-  }
-
-  const estimatedFuelLitres =
-    totalFuelLitres > 0
-      ? round2(totalFuelLitres)
-      : totalDistanceKm > 0 && weightedMileageKmpl
-      ? round2(totalDistanceKm / weightedMileageKmpl)
+  const overallAvgSpeedKmh =
+    totalDistanceKm > 0 && runningCumDrivingMin > 0
+      ? round1(totalDistanceKm / (runningCumDrivingMin / 60))
       : null;
 
-  const fuelCostPerKm =
+  const runningFuelCostPerKm = calcFuelCostPerKm(latestL100, carriedFuelPrice);
+
+  const estimatedFuelLitres =
+    totalDistanceKm > 0 && latestL100 !== null
+      ? round2((totalDistanceKm * latestL100) / 100)
+      : null;
+
+  const estimatedFuelCostInr =
+    estimatedFuelLitres !== null && carriedFuelPrice !== null
+      ? round2(estimatedFuelLitres * carriedFuelPrice)
+      : null;
+
+  const actualFuelCostPerKm =
     totalDistanceKm > 0 && fuelExpenseTotal > 0
       ? round2(fuelExpenseTotal / totalDistanceKm)
       : null;
@@ -627,24 +549,39 @@ export function computeJourneyAnalytics(
       ? round2(totalTripSpent / totalDistanceKm)
       : null;
 
+  const pumpMileageKmpl =
+    totalDistanceKm > 0 && totalRefuelLitres > 0
+      ? round2(totalDistanceKm / totalRefuelLitres)
+      : null;
+
   return {
     entryCount: entries.length,
+    startOdometerKm: startOdo,
+    latestOdometerKm: lastOdo,
     totalDistanceKm,
     distanceSourceLabel,
     gpsTotalKm,
-    totalDurationMin,
-    weightedAvgSpeedKmh,
-    weightedMileageKmpl,
-    weightedL100,
+    totalElapsedMin: runningCumElapsedMin,
+    totalBreakMin: runningCumBreakMin,
+    totalDrivingMin: runningCumDrivingMin,
+    overallAvgSpeedKmh,
+    currentL100: latestL100,
+    currentKmpl: latestKmpl,
+    latestFuelPrice: carriedFuelPrice,
+    runningFuelCostPerKm,
     estimatedFuelLitres,
+    estimatedFuelCostInr,
     fuelExpenseTotal,
-    fuelCostPerKm,
+    actualFuelCostPerKm,
     tripCostPerKm,
+    totalRefuelLitres: round2(totalRefuelLitres),
+    pumpMileageKmpl,
+    legs,
     gpsPoints,
   };
 }
 
-function escapeCsv(val: string | number | undefined): string {
+function escapeCsv(val: string | number | undefined | null): string {
   const s = val === undefined || val === null ? '' : String(val);
   if (s.includes(',') || s.includes('"') || s.includes('\n')) {
     return `"${s.replace(/"/g, '""')}"`;
@@ -652,53 +589,68 @@ function escapeCsv(val: string | number | undefined): string {
   return s;
 }
 
-export function exportJourneyToCSV(trip: Trip, allJourneyEntries: JourneyEntry[]): void {
-  const list = allJourneyEntries
-    .filter((j) => j.tripId === trip.id)
-    .sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`));
+function triggerDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 
+export function exportJourneyToCSV(trip: Trip, analytics: JourneyAnalytics): void {
   const headers = [
+    'Stop #',
     'Date',
     'Time',
-    'Label',
-    'Source',
-    'Mode',
-    'Distance (km)',
-    'GPS Leg (km)',
-    'GPS Mode',
-    'Duration (min)',
-    'Avg Speed (km/h)',
-    'Mileage (km/L)',
-    'Consumption (L/100km)',
-    'Est. Fuel (L)',
+    'Place / Checkpoint',
     'Odometer (km)',
-    'Temp (C)',
+    'Leg Distance (km)',
+    'Cumulative Distance (km)',
+    'GPS Leg (km)',
+    'Elapsed Time (min)',
+    'Break Time (min)',
+    'Driving Time (min)',
+    'Leg Avg Speed (km/h)',
+    'Fuel Consumption Up To Now (L/100km)',
+    'Converted Mileage (km/L)',
+    'Petrol Price (INR/L)',
+    'Fuel Cost per km (INR/km)',
+    'Est. Fuel Used So Far (L)',
+    'Est. Fuel Cost So Far (INR)',
+    'Condition',
+    'Refuel Litres',
     'Latitude',
     'Longitude',
-    'Place',
     'Notes',
   ];
 
-  const rows = list.map((e) => [
-    e.date,
-    e.time,
-    e.label,
-    e.source,
-    e.isCumulative ? 'Cumulative' : 'Leg',
-    e.distanceKm ?? '',
-    e.gpsDistanceKm ?? '',
-    e.gpsDistanceMode ?? '',
-    e.durationMin ?? '',
-    e.avgSpeedKmh ?? '',
-    e.mileageKmpl ?? '',
-    e.consumptionL100 ?? '',
-    e.fuelUsedLitres ?? '',
-    e.odometerKm ?? '',
-    e.ambientTempC ?? '',
-    e.lat ?? '',
-    e.lon ?? '',
-    e.place || '',
-    e.notes || '',
+  const rows = analytics.legs.map((leg) => [
+    leg.index + 1,
+    leg.entry.date,
+    leg.entry.time,
+    leg.entry.place || leg.entry.label,
+    leg.entry.odometerKm ?? '',
+    leg.legDistanceKm || '',
+    leg.cumulativeDistanceKm,
+    leg.legGpsKm ?? '',
+    leg.legElapsedMin || '',
+    leg.legBreakMin || '',
+    leg.legDrivingMin || '',
+    leg.legAvgSpeedKmh ?? '',
+    leg.effectiveL100 ?? '',
+    leg.effectiveKmpl ?? '',
+    leg.effectiveFuelPrice ?? '',
+    leg.runningFuelCostPerKm ?? '',
+    leg.cumulativeFuelLitres ?? '',
+    leg.cumulativeFuelCostInr ?? '',
+    leg.entry.drivingCondition || '',
+    leg.entry.refuelLitres ?? '',
+    leg.entry.lat ?? '',
+    leg.entry.lon ?? '',
+    leg.entry.notes || '',
   ]);
 
   const csvBody = [headers, ...rows]
@@ -707,12 +659,58 @@ export function exportJourneyToCSV(trip: Trip, allJourneyEntries: JourneyEntry[]
 
   const blob = new Blob(['\uFEFF' + csvBody], { type: 'text/csv;charset=utf-8;' });
   const safeName = trip.name.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 36) || 'Trip';
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `${safeName}_Journey_${getNowDateStr()}.csv`;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  triggerDownload(blob, `${safeName}_Journey_${getNowDateStr()}.csv`);
+}
+
+function escapeXml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+/**
+ * Exports recorded GPS checkpoints as a standard GPX 1.1 file (openable in Apple Maps, Google Earth, QGIS).
+ */
+export function exportJourneyToGPX(trip: Trip, analytics: JourneyAnalytics): void {
+  if (analytics.gpsPoints.length === 0) return;
+
+  const wpts = analytics.gpsPoints
+    .map(
+      (pt) =>
+        `  <wpt lat="${pt.lat}" lon="${pt.lon}">\n    <name>${escapeXml(
+          pt.place || pt.label
+        )}</name>\n    <time>${pt.date}T${pt.time || '00:00'}:00</time>\n  </wpt>`
+    )
+    .join('\n');
+
+  const trkpts = analytics.gpsPoints
+    .map(
+      (pt) =>
+        `      <trkpt lat="${pt.lat}" lon="${pt.lon}"><time>${pt.date}T${
+          pt.time || '00:00'
+        }:00</time></trkpt>`
+    )
+    .join('\n');
+
+  const gpx = `<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="NSN Trip Ledger" xmlns="http://www.topografix.com/GPX/1/1">
+  <metadata>
+    <name>${escapeXml(trip.name)}</name>
+  </metadata>
+${wpts}
+  <trk>
+    <name>${escapeXml(trip.name)}</name>
+    <trkseg>
+${trkpts}
+    </trkseg>
+  </trk>
+</gpx>
+`;
+
+  const blob = new Blob([gpx], { type: 'application/gpx+xml;charset=utf-8;' });
+  const safeName = trip.name.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 36) || 'Trip';
+  triggerDownload(blob, `${safeName}_Route_${getNowDateStr()}.gpx`);
 }

@@ -2022,110 +2022,256 @@ button, input, select {
   color: var(--ios-tertiary);
 }
 
-/* JourneyModal OCR & Capture UI */
-.capture-strip {
-  display: grid;
-  grid-template-columns: 1.2fr 1fr 1fr;
-  gap: 8px;
+/* Incremental Odometer, Live Telemetry & Estimator Styles */
+.journey-snapshot-card.four-col {
+  grid-template-columns: repeat(4, 1fr);
+  padding: 12px 6px;
 }
 
-.capture-action-btn {
-  border: 1px solid var(--ios-sep);
-  background: var(--ios-card);
-  color: var(--ios-label);
-  border-radius: 12px;
-  padding: 11px 8px;
-  font-size: 13px;
-  font-weight: 600;
-  display: inline-flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  cursor: pointer;
+.journey-snapshot-card.four-col strong {
+  font-size: 14.5px;
 }
 
-.capture-action-btn.primary {
-  background: var(--ios-blue);
-  border-color: var(--ios-blue);
-  color: #fff;
-}
-
-.ocr-box {
-  margin-top: 12px;
-  background: var(--ios-card);
-  border-radius: 14px;
-  padding: 12px;
-  border: 1px solid var(--ios-sep);
-}
-
-.ocr-progress-label {
-  display: flex;
-  justify-content: space-between;
-  font-size: 12.5px;
-  margin-bottom: 6px;
-  color: var(--ios-secondary);
-}
-
-.ocr-status-msg {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--ios-blue);
-  margin-bottom: 8px;
-}
-
-.ocr-preview-img {
-  width: 100%;
-  max-height: 180px;
-  object-fit: contain;
-  border-radius: 10px;
-  background: #F2F2F7;
-  border: 1px solid var(--ios-sep);
-}
-
-.ocr-controls-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-top: 8px;
-  flex-wrap: wrap;
-}
-
-.ocr-raw-details {
-  margin-top: 8px;
-  font-size: 12px;
-  color: var(--ios-secondary);
-}
-
-.ocr-raw-details pre {
-  margin: 6px 0 0;
-  padding: 8px;
-  background: var(--ios-bg);
-  border-radius: 8px;
-  white-space: pre-wrap;
-  word-break: break-word;
+.journey-odo-range {
   font-size: 11.5px;
-  color: var(--ios-label);
+  opacity: 0.82;
+  margin-top: 2px;
 }
 
-.paste-box {
-  margin-top: 10px;
-  background: var(--ios-card);
-  border-radius: 14px;
-  padding: 12px;
+.header-export-links {
   display: flex;
-  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.stop-num-badge {
+  background: var(--ios-blue);
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 6px;
+  flex-shrink: 0;
+}
+
+.leg-delta-bar {
+  background: #F4F7FC;
+  border-left: 3px solid var(--ios-blue);
+  border-radius: 0 8px 8px 0;
+  padding: 5px 9px;
+  font-size: 12px;
+  color: var(--ios-label);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.leg-gps-var {
+  font-size: 11px;
+  color: var(--ios-secondary);
+}
+
+.leg-warn-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #B45309;
+  background: #FEF3C7;
+  padding: 4px 8px;
+  border-radius: 7px;
+}
+
+.j-metric-pill.gold {
+  background: rgba(217, 119, 6, 0.14);
+  color: #92400E;
+}
+
+/* Odometer Hero Card inside JourneyModal */
+.odo-hero-card {
+  background: var(--ios-card);
+  border-radius: 16px;
+  padding: 14px 16px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+
+.odo-hero-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
   gap: 8px;
 }
 
-.paste-textarea {
+.odo-hero-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ios-blue);
+  letter-spacing: 0.3px;
+}
+
+.odo-prev-pill {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ios-secondary);
+  background: var(--ios-bg);
+  padding: 3px 8px;
+  border-radius: 999px;
+}
+
+.odo-input-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.odo-hero-input {
   width: 100%;
-  border: 1px solid var(--ios-sep);
-  border-radius: 10px;
-  padding: 9px;
-  font-family: inherit;
-  font-size: 14px;
-  resize: vertical;
+  border: none;
   outline: none;
+  font-size: 32px;
+  font-weight: 800;
+  color: var(--ios-label);
+  background: transparent;
+}
+
+.odo-unit {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--ios-tertiary);
+}
+
+.odo-delta-chip {
+  margin-top: 6px;
+  display: inline-block;
+  font-size: 12px;
+  font-weight: 600;
+  color: #167934;
+  background: rgba(52, 199, 89, 0.14);
+  padding: 4px 9px;
+  border-radius: 8px;
+}
+
+.ios-warn-banner {
+  margin-top: 10px;
+  background: #FEF3C7;
+  color: #92400E;
+  padding: 9px 12px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Live Calculations Preview Box */
+.live-calc-box {
+  margin-top: 12px;
+  background: linear-gradient(135deg, #F0F6FF 0%, #F4FBF6 100%);
+  border: 1px solid #D4E5FF;
+  border-radius: 14px;
+  padding: 11px 13px;
+}
+
+.live-calc-header {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--ios-blue);
+  letter-spacing: 0.4px;
+  margin-bottom: 7px;
+}
+
+.live-calc-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.live-calc-lbl {
+  display: block;
+  font-size: 10.5px;
+  color: var(--ios-secondary);
+}
+
+.live-calc-grid strong {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ios-label);
+}
+
+.live-calc-grid strong.accent-green {
+  color: #167934;
+}
+
+.live-calc-foot {
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 0.5px solid #D4E5FF;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ios-secondary);
+}
+
+.latlon-inline {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+  max-width: 210px;
+}
+
+.latlon-sep {
+  color: var(--ios-tertiary);
+  font-weight: 700;
+}
+
+/* Remaining Trip Estimator */
+.estimator-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.estimator-input-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.estimator-input {
+  width: 74px;
+  border: 1px solid var(--ios-sep);
+  border-radius: 9px;
+  padding: 7px 8px;
+  font-size: 15px;
+  font-weight: 700;
+  text-align: center;
+  outline: none;
+  background: var(--ios-bg);
+}
+
+.estimator-result {
+  text-align: right;
+  display: flex;
+  flex-direction: column;
+}
+
+.estimator-result strong {
+  font-size: 18px;
+  font-weight: 800;
+  color: #167934;
+}
+
+.estimator-result span {
+  font-size: 11.5px;
+  color: var(--ios-secondary);
 }
