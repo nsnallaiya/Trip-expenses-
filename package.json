@@ -1,7 +1,7 @@
 {
   "name": "nsn-trip-ledger",
   "private": true,
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "NSN Trip Ledger \u2014 Offline-first India Trip Expense Tracker PWA with iOS native UI",
   "type": "module",
   "scripts": {
@@ -13,7 +13,9 @@
   "dependencies": {
     "lucide-react": "^0.460.0",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+    "react-dom": "^18.3.1",
+    "jspdf": "^4.2.1",
+    "jspdf-autotable": "^5.0.9"
   },
   "devDependencies": {
     "@types/react": "^18.3.12",
