@@ -1,4 +1,4 @@
-const CACHE_NAME = 'nsn-trip-ledger-cache-v4';
+const CACHE_NAME = 'nsn-trip-ledger-cache-v5';
 const CORE_ASSETS = [
   './manifest.json',
   './apple-touch-icon.png',
