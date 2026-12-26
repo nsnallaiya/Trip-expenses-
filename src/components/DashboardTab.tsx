@@ -1,13 +1,35 @@
-import { Car, ChevronRight, Gauge, MapPin, Pencil, Plus, Sparkles, TrendingUp, Wallet } from 'lucide-react';
-import { TRIP_TYPE_META } from '../defaults';
-import { formatDisplayTime, formatINR, formatShortDate } from '../engine';
+import { useState } from 'react';
+import {
+  Building2,
+  Car,
+  CheckSquare,
+  ChevronDown,
+  ChevronRight,
+  ChevronUp,
+  ExternalLink,
+  Gauge,
+  MapPin,
+  Pencil,
+  Phone,
+  Plus,
+  Sparkles,
+  Square,
+  Trash2,
+  TrendingUp,
+  Wallet,
+} from 'lucide-react';
+import { createDefaultChecklist, TRIP_TYPE_META } from '../defaults';
+import { formatDisplayTime, formatINR, formatShortDate, generateId } from '../engine';
+import { buildGoogleMapsSearchTextUrl } from '../journeyEngine';
 import type {
+  BookingNote,
   CategoryItem,
+  ChecklistItem,
   Expense,
+  JourneyAnalytics,
   PayerItem,
   PaymentModeItem,
   TabId,
-  JourneyAnalytics,
   Trip,
   TripAnalytics,
 } from '../types';
@@ -24,6 +46,10 @@ interface DashboardTabProps {
   onEditExpense: (exp: Expense) => void;
   onCreateTrip: () => void;
   onEditTrip: (trip: Trip) => void;
+  onUpdateTripKit: (
+    tripId: string,
+    patch: { checklist?: ChecklistItem[]; bookings?: BookingNote[] }
+  ) => void;
   onLoadSample: () => void;
   onNavigate: (tab: TabId) => void;
 }
@@ -40,22 +66,33 @@ export function DashboardTab({
   onEditExpense,
   onCreateTrip,
   onEditTrip,
+  onUpdateTripKit,
   onLoadSample,
   onNavigate,
 }: DashboardTabProps) {
+  const [kitOpen, setKitOpen] = useState<boolean>(false);
+  const [kitTab, setKitTab] = useState<'checklist' | 'bookings'>('checklist');
+  const [newCheckText, setNewCheckText] = useState<string>('');
+
+  const [addingBooking, setAddingBooking] = useState<boolean>(false);
+  const [bkTitle, setBkTitle] = useState<string>('');
+  const [bkCheckIn, setBkCheckIn] = useState<string>('');
+  const [bkCheckOut, setBkCheckOut] = useState<string>('');
+  const [bkRef, setBkRef] = useState<string>('');
+  const [bkPhone, setBkPhone] = useState<string>('');
+  const [bkPlace, setBkPlace] = useState<string>('');
+  const [bkNotes, setBkNotes] = useState<string>('');
+
   if (!trip || !analytics) {
     return (
       <div className="page-content">
         <div className="onboarding-card">
-          <img
-            src="./nsn-crest.png"
-            alt="NSN Coat of Arms"
-            className="onboarding-crest"
-          />
+          <img src="./nsn-crest.png" alt="NSN Coat of Arms" className="onboarding-crest" />
           <h2>Welcome to NSN Trip Ledger</h2>
           <p>
-            Track road trips, family vacations, temple visits, and travel budgets right on your
-            iPhone — 100% offline, localized for India (₹), with zero login or password friction.
+            Track road trips, family vacations, temple visits, odometer mileage, and travel budgets
+            right on your iPhone — 100% offline, localized for India (₹), with zero password
+            friction.
           </p>
           <div className="onboarding-actions">
             <button type="button" className="ios-primary-btn full-width" onClick={onCreateTrip}>
@@ -75,9 +112,15 @@ export function DashboardTab({
   const pmMap = new Map(paymentModes.map((m) => [m.id, m]));
   const typeMeta = TRIP_TYPE_META[trip.type];
 
+  const checklist = trip.checklist || [];
+  const bookings = trip.bookings || [];
+  const doneCount = checklist.filter((c) => c.done).length;
+
   const recentExpenses = expenses
     .filter((e) => e.tripId === trip.id)
-    .sort((a, b) => `${b.date} ${b.time} ${b.updatedAt}`.localeCompare(`${a.date} ${a.time} ${a.updatedAt}`))
+    .sort((a, b) =>
+      `${b.date} ${b.time} ${b.updatedAt}`.localeCompare(`${a.date} ${a.time} ${a.updatedAt}`)
+    )
     .slice(0, 6);
 
   const budgetColor =
@@ -86,6 +129,54 @@ export function DashboardTab({
       : analytics.budgetUsedPct > 80
       ? '#FF9500'
       : '#34C759';
+
+  const handleToggleCheck = (id: string) => {
+    onUpdateTripKit(trip.id, {
+      checklist: checklist.map((c) => (c.id === id ? { ...c, done: !c.done } : c)),
+    });
+  };
+
+  const handleAddCheck = () => {
+    const t = newCheckText.trim();
+    if (!t) return;
+    onUpdateTripKit(trip.id, {
+      checklist: [...checklist, { id: generateId('chk'), text: t, done: false }],
+    });
+    setNewCheckText('');
+  };
+
+  const handleDeleteCheck = (id: string) => {
+    onUpdateTripKit(trip.id, {
+      checklist: checklist.filter((c) => c.id !== id),
+    });
+  };
+
+  const handleAddBooking = () => {
+    if (!bkTitle.trim()) return;
+    const item: BookingNote = {
+      id: generateId('bk'),
+      title: bkTitle.trim(),
+      checkIn: bkCheckIn.trim() || undefined,
+      checkOut: bkCheckOut.trim() || undefined,
+      bookingRef: bkRef.trim() || undefined,
+      phone: bkPhone.trim() || undefined,
+      place: bkPlace.trim() || undefined,
+      notes: bkNotes.trim() || undefined,
+    };
+    onUpdateTripKit(trip.id, { bookings: [item, ...bookings] });
+    setBkTitle('');
+    setBkCheckIn('');
+    setBkCheckOut('');
+    setBkRef('');
+    setBkPhone('');
+    setBkPlace('');
+    setBkNotes('');
+    setAddingBooking(false);
+  };
+
+  const handleDeleteBooking = (id: string) => {
+    onUpdateTripKit(trip.id, { bookings: bookings.filter((b) => b.id !== id) });
+  };
 
   return (
     <div className="page-content">
@@ -199,7 +290,7 @@ export function DashboardTab({
       {journeyAnalytics && (
         <div className="ios-section">
           <div className="ios-section-header">
-            <span>JOURNEY & MILEAGE</span>
+            <span>JOURNEY &amp; MILEAGE</span>
             <button
               type="button"
               className="ios-link-btn"
@@ -224,9 +315,7 @@ export function DashboardTab({
             </div>
             <div className="journey-snap-item">
               <strong>
-                {journeyAnalytics.currentKmpl !== null
-                  ? `${journeyAnalytics.currentKmpl}`
-                  : '—'}
+                {journeyAnalytics.currentKmpl !== null ? `${journeyAnalytics.currentKmpl}` : '—'}
               </strong>
               <span>km/L</span>
             </div>
@@ -249,6 +338,255 @@ export function DashboardTab({
           </button>
         </div>
       )}
+
+      {/* TRIP KIT: READINESS CHECKLIST & OFFLINE STAY BOOKINGS */}
+      <div className="ios-section">
+        <div className="ios-card">
+          <button
+            type="button"
+            className="kit-accordion-header"
+            onClick={() => setKitOpen((o) => !o)}
+          >
+            <div className="kit-header-left">
+              <CheckSquare size={17} className="snap-icon" />
+              <div>
+                <div className="kit-title">Trip Kit · Checklist &amp; Bookings</div>
+                <div className="kit-sub">
+                  {checklist.length > 0 ? `${doneCount}/${checklist.length} ready` : 'Add checklist'}{' '}
+                  · {bookings.length} {bookings.length === 1 ? 'stay/booking' : 'bookings'}
+                </div>
+              </div>
+            </div>
+            {kitOpen ? <ChevronUp size={17} /> : <ChevronDown size={17} />}
+          </button>
+
+          {kitOpen && (
+            <div className="kit-body">
+              <div className="ios-segmented" style={{ width: '100%', marginBottom: 10 }}>
+                <button
+                  type="button"
+                  style={{ flex: 1 }}
+                  className={kitTab === 'checklist' ? 'active' : ''}
+                  onClick={() => setKitTab('checklist')}
+                >
+                  Checklist ({doneCount}/{checklist.length})
+                </button>
+                <button
+                  type="button"
+                  style={{ flex: 1 }}
+                  className={kitTab === 'bookings' ? 'active' : ''}
+                  onClick={() => setKitTab('bookings')}
+                >
+                  Stay &amp; Bookings ({bookings.length})
+                </button>
+              </div>
+
+              {kitTab === 'checklist' && (
+                <div>
+                  {checklist.length === 0 ? (
+                    <button
+                      type="button"
+                      className="ios-secondary-btn full-width"
+                      style={{ padding: '9px 12px', fontSize: 13.5, marginBottom: 8 }}
+                      onClick={() =>
+                        onUpdateTripKit(trip.id, { checklist: createDefaultChecklist() })
+                      }
+                    >
+                      <Sparkles size={14} /> Load India Road-Trip Checklist
+                    </button>
+                  ) : (
+                    <div className="checklist-list">
+                      {checklist.map((item) => (
+                        <div key={item.id} className="checklist-row">
+                          <button
+                            type="button"
+                            className={`checklist-toggle ${item.done ? 'done' : ''}`}
+                            onClick={() => handleToggleCheck(item.id)}
+                          >
+                            {item.done ? (
+                              <CheckSquare size={17} style={{ color: '#34C759' }} />
+                            ) : (
+                              <Square size={17} style={{ color: '#8E8E93' }} />
+                            )}
+                            <span>{item.text}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-tiny-btn"
+                            onClick={() => handleDeleteCheck(item.id)}
+                            aria-label="Delete item"
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="inline-search-row" style={{ marginTop: 8 }}>
+                    <input
+                      type="text"
+                      placeholder="Add checklist item..."
+                      value={newCheckText}
+                      onChange={(e) => setNewCheckText(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleAddCheck();
+                        }
+                      }}
+                      className="inline-search-input"
+                    />
+                    <button
+                      type="button"
+                      className="ios-mini-btn primary"
+                      onClick={handleAddCheck}
+                    >
+                      <Plus size={14} /> Add
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {kitTab === 'bookings' && (
+                <div>
+                  {bookings.map((bk) => (
+                    <div key={bk.id} className="booking-card">
+                      <div className="booking-card-top">
+                        <strong>
+                          <Building2 size={14} className="snap-icon" /> {bk.title}
+                        </strong>
+                        <button
+                          type="button"
+                          className="icon-tiny-btn"
+                          onClick={() => handleDeleteBooking(bk.id)}
+                          aria-label="Delete booking"
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                      {(bk.checkIn || bk.checkOut) && (
+                        <div className="booking-line">
+                          {bk.checkIn ? `In: ${bk.checkIn}` : ''}
+                          {bk.checkIn && bk.checkOut ? ' · ' : ''}
+                          {bk.checkOut ? `Out: ${bk.checkOut}` : ''}
+                        </div>
+                      )}
+                      {bk.bookingRef && (
+                        <div className="booking-line">Ref #: {bk.bookingRef}</div>
+                      )}
+                      {bk.notes && <div className="booking-line">{bk.notes}</div>}
+                      <div className="booking-actions">
+                        {bk.phone && (
+                          <a href={`tel:${bk.phone.replace(/\s+/g, '')}`} className="ios-mini-btn primary" style={{ textDecoration: 'none' }}>
+                            <Phone size={11} /> Call {bk.phone}
+                          </a>
+                        )}
+                        {(bk.place || bk.title) && (
+                          <a
+                            href={buildGoogleMapsSearchTextUrl(bk.place || bk.title)}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="ios-mini-btn"
+                            style={{ textDecoration: 'none' }}
+                          >
+                            <ExternalLink size={11} /> Maps
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+
+                  {!addingBooking ? (
+                    <button
+                      type="button"
+                      className="ios-secondary-btn full-width"
+                      style={{ padding: '9px 12px', fontSize: 13.5, marginTop: 6 }}
+                      onClick={() => setAddingBooking(true)}
+                    >
+                      <Plus size={14} /> Add Hotel / Stay / Ticket Reference
+                    </button>
+                  ) : (
+                    <div className="booking-form">
+                      <input
+                        type="text"
+                        placeholder="Hotel / Homestay / Train / Flight name*"
+                        value={bkTitle}
+                        onChange={(e) => setBkTitle(e.target.value)}
+                        className="inline-search-input"
+                      />
+                      <div className="inline-search-row">
+                        <input
+                          type="text"
+                          placeholder="Check-in (e.g. 27 Dec 1 PM)"
+                          value={bkCheckIn}
+                          onChange={(e) => setBkCheckIn(e.target.value)}
+                          className="inline-search-input"
+                        />
+                        <input
+                          type="text"
+                          placeholder="Check-out"
+                          value={bkCheckOut}
+                          onChange={(e) => setBkCheckOut(e.target.value)}
+                          className="inline-search-input"
+                        />
+                      </div>
+                      <div className="inline-search-row">
+                        <input
+                          type="text"
+                          placeholder="Booking ID / PNR"
+                          value={bkRef}
+                          onChange={(e) => setBkRef(e.target.value)}
+                          className="inline-search-input"
+                        />
+                        <input
+                          type="tel"
+                          placeholder="Phone number"
+                          value={bkPhone}
+                          onChange={(e) => setBkPhone(e.target.value)}
+                          className="inline-search-input"
+                        />
+                      </div>
+                      <input
+                        type="text"
+                        placeholder="Address / Place (for Maps link)"
+                        value={bkPlace}
+                        onChange={(e) => setBkPlace(e.target.value)}
+                        className="inline-search-input"
+                      />
+                      <input
+                        type="text"
+                        placeholder="Notes (room type, breakfast, parking...)"
+                        value={bkNotes}
+                        onChange={(e) => setBkNotes(e.target.value)}
+                        className="inline-search-input"
+                      />
+                      <div className="export-action-row">
+                        <button
+                          type="button"
+                          className="ios-secondary-btn"
+                          style={{ padding: '9px' }}
+                          onClick={() => setAddingBooking(false)}
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          className="ios-primary-btn"
+                          style={{ padding: '9px' }}
+                          onClick={handleAddBooking}
+                        >
+                          Save Booking
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
 
       {/* Who Spent Summary */}
       {analytics.byPayer.length > 0 && (
@@ -318,8 +656,7 @@ export function DashboardTab({
                     <span>{cat.icon}</span> {cat.name}
                   </span>
                   <span className="mini-cat-amt">
-                    {formatINR(cat.total)}{' '}
-                    <small>({cat.pct.toFixed(0)}%)</small>
+                    {formatINR(cat.total)} <small>({cat.pct.toFixed(0)}%)</small>
                   </span>
                 </div>
                 <div className="mini-bar-track">
@@ -351,7 +688,10 @@ export function DashboardTab({
 
         {recentExpenses.length === 0 ? (
           <div className="ios-card padded empty-state-mini">
-            <p>No expenses logged for this trip yet. Tap "Add Expense" to record your first spend.</p>
+            <p>
+              No expenses logged for this trip yet. Tap &quot;Add Expense&quot; to record your first
+              spend.
+            </p>
           </div>
         ) : (
           <div className="ios-grouped-card">

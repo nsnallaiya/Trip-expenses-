@@ -1,11 +1,12 @@
 import { useState, type FormEvent } from 'react';
 import { Trash2, X } from 'lucide-react';
-import { TRIP_TYPE_META } from '../defaults';
+import { createDefaultChecklist, TRIP_TYPE_META } from '../defaults';
 import { getNowDateStr } from '../engine';
-import type { Trip, TripStatus, TripType } from '../types';
+import type { Trip, TripStatus, TripType, VehicleItem } from '../types';
 
 interface TripModalProps {
   trip: Trip | null;
+  vehicles: VehicleItem[];
   onClose: () => void;
   onSave: (payload: Omit<Trip, 'id' | 'createdAt'>, existingId?: string) => void;
   onDelete?: (id: string) => void;
@@ -21,7 +22,7 @@ const TRIP_TYPES: TripType[] = [
   'other',
 ];
 
-export function TripModal({ trip, onClose, onSave, onDelete }: TripModalProps) {
+export function TripModal({ trip, vehicles, onClose, onSave, onDelete }: TripModalProps) {
   const isEdit = Boolean(trip);
 
   const [name, setName] = useState<string>(trip?.name || '');
@@ -29,7 +30,13 @@ export function TripModal({ trip, onClose, onSave, onDelete }: TripModalProps) {
   const [startDate, setStartDate] = useState<string>(trip?.startDate || getNowDateStr());
   const [endDate, setEndDate] = useState<string>(trip?.endDate || '');
   const [budget, setBudget] = useState<string>(trip && trip.budget > 0 ? String(trip.budget) : '');
+
+  const [vehicleId, setVehicleId] = useState<string>(trip?.vehicleId || '');
   const [vehicle, setVehicle] = useState<string>(trip?.vehicle || '');
+  const [tankCapacityL, setTankCapacityL] = useState<string>(
+    trip?.tankCapacityL !== undefined ? String(trip.tankCapacityL) : ''
+  );
+
   const [startOdo, setStartOdo] = useState<string>(
     trip?.startOdometer !== undefined ? String(trip.startOdometer) : ''
   );
@@ -41,6 +48,15 @@ export function TripModal({ trip, onClose, onSave, onDelete }: TripModalProps) {
   const [confirmDelete, setConfirmDelete] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string>('');
 
+  const handleSelectSavedVehicle = (selectedId: string) => {
+    setVehicleId(selectedId);
+    const v = vehicles.find((item) => item.id === selectedId);
+    if (v) {
+      setVehicle(v.name);
+      setTankCapacityL(String(v.tankCapacityL));
+    }
+  };
+
   const submitTrip = () => {
     if (!name.trim()) {
       setErrorMsg('Please enter a trip name.');
@@ -49,6 +65,7 @@ export function TripModal({ trip, onClose, onSave, onDelete }: TripModalProps) {
     const parsedBudget = parseFloat(budget);
     const parsedStartOdo = parseFloat(startOdo);
     const parsedEndOdo = parseFloat(endOdo);
+    const parsedTank = parseFloat(tankCapacityL);
 
     onSave(
       {
@@ -57,11 +74,16 @@ export function TripModal({ trip, onClose, onSave, onDelete }: TripModalProps) {
         startDate: startDate || getNowDateStr(),
         endDate: endDate || undefined,
         budget: Number.isFinite(parsedBudget) && parsedBudget > 0 ? parsedBudget : 0,
+        vehicleId: vehicleId || undefined,
         vehicle: vehicle.trim() || undefined,
+        tankCapacityL: Number.isFinite(parsedTank) && parsedTank > 0 ? parsedTank : undefined,
         startOdometer:
           Number.isFinite(parsedStartOdo) && parsedStartOdo >= 0 ? parsedStartOdo : undefined,
         endOdometer:
           Number.isFinite(parsedEndOdo) && parsedEndOdo >= 0 ? parsedEndOdo : undefined,
+        currentDestination: trip?.currentDestination,
+        checklist: trip ? trip.checklist : createDefaultChecklist(),
+        bookings: trip ? trip.bookings : [],
         status,
         notes: notes.trim() || undefined,
       },
@@ -186,15 +208,44 @@ export function TripModal({ trip, onClose, onSave, onDelete }: TripModalProps) {
           </div>
 
           <div className="ios-form-section">
-            <label className="ios-section-label">VEHICLE & ODOMETER (OPTIONAL — FOR COST/KM)</label>
+            <label className="ios-section-label">VEHICLE, TANK CAPACITY &amp; ODOMETER</label>
             <div className="ios-grouped-card">
+              {vehicles.length > 0 && (
+                <div className="ios-field-row">
+                  <span className="ios-field-label">Saved Vehicle</span>
+                  <select
+                    value={vehicleId}
+                    onChange={(e) => handleSelectSavedVehicle(e.target.value)}
+                    className="ios-field-input"
+                  >
+                    <option value="">Custom / None</option>
+                    {vehicles.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.name} ({v.tankCapacityL}L)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
               <div className="ios-field-row">
-                <span className="ios-field-label">Vehicle</span>
+                <span className="ios-field-label">Vehicle Name</span>
                 <input
                   type="text"
                   placeholder="e.g., Car, SUV, Bike"
                   value={vehicle}
                   onChange={(e) => setVehicle(e.target.value)}
+                  className="ios-field-input"
+                />
+              </div>
+              <div className="ios-field-row">
+                <span className="ios-field-label">Tank Size (L)</span>
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  min="1"
+                  placeholder="For DTE range gauge (e.g., 66)"
+                  value={tankCapacityL}
+                  onChange={(e) => setTankCapacityL(e.target.value)}
                   className="ios-field-input"
                 />
               </div>
@@ -245,11 +296,11 @@ export function TripModal({ trip, onClose, onSave, onDelete }: TripModalProps) {
                   className="ios-danger-btn full-width"
                   onClick={() => setConfirmDelete(true)}
                 >
-                  <Trash2 size={16} /> Delete Trip & All Its Expenses
+                  <Trash2 size={16} /> Delete Trip &amp; All Its Expenses
                 </button>
               ) : (
                 <div className="confirm-delete-box">
-                  <span>Delete "{trip.name}" and all its expenses?</span>
+                  <span>Delete &quot;{trip.name}&quot; and all its expenses?</span>
                   <div className="confirm-delete-actions">
                     <button
                       type="button"

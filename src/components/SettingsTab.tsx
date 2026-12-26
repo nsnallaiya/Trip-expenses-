@@ -1,11 +1,16 @@
-import { useRef, useState, type ChangeEvent } from 'react';
+import { useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
+  Car,
   ChevronRight,
   CreditCard,
   Download,
+  GitMerge,
+  Home,
   Map as MapIcon,
+  Navigation,
   Pencil,
   Plus,
+  RefreshCw,
   RotateCcw,
   Sparkles,
   Tag,
@@ -14,9 +19,30 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { CATEGORY_EMOJIS, MASTER_COLORS, PAYMENT_EMOJIS } from '../defaults';
-import { generateId, makeInitials } from '../engine';
-import type { AppData, AppSettings, CategoryItem, PayerItem, PaymentModeItem } from '../types';
+import {
+  APP_VERSION,
+  CATEGORY_EMOJIS,
+  FUEL_TYPE_META,
+  MASTER_COLORS,
+  PAYMENT_EMOJIS,
+} from '../defaults';
+import {
+  computeVehicleLifetimeStats,
+  formatINR,
+  generateId,
+  makeInitials,
+  refreshAppCacheSafely,
+} from '../engine';
+import { captureCurrentGpsCheckpoint } from '../journeyEngine';
+import type {
+  AppData,
+  AppSettings,
+  CategoryItem,
+  FuelType,
+  PayerItem,
+  PaymentModeItem,
+  VehicleItem,
+} from '../types';
 
 interface SettingsTabProps {
   data: AppData;
@@ -24,15 +50,18 @@ interface SettingsTabProps {
   onSaveCategories: (items: CategoryItem[]) => void;
   onSavePayers: (items: PayerItem[]) => void;
   onSavePaymentModes: (items: PaymentModeItem[]) => void;
-  onResetDefaultMasters: (kind: 'categories' | 'payers' | 'modes') => void;
+  onSaveVehicles: (items: VehicleItem[]) => void;
+  onResetDefaultMasters: (kind: 'categories' | 'payers' | 'modes' | 'vehicles') => void;
   onExportJSON: () => void;
   onImportJSON: (text: string) => void;
+  onMergeJSON: (text: string) => string;
   onLoadSample: () => void;
   onClearAll: () => void;
   onOpenTrips: () => void;
 }
 
-type MasterPanel = null | 'categories' | 'payers' | 'modes';
+type MasterPanel = null | 'categories' | 'payers' | 'modes' | 'vehicles';
+const FUEL_TYPES: FuelType[] = ['petrol', 'diesel', 'cng', 'hybrid', 'ev'];
 
 export function SettingsTab({
   data,
@@ -40,9 +69,11 @@ export function SettingsTab({
   onSaveCategories,
   onSavePayers,
   onSavePaymentModes,
+  onSaveVehicles,
   onResetDefaultMasters,
   onExportJSON,
   onImportJSON,
+  onMergeJSON,
   onLoadSample,
   onClearAll,
   onOpenTrips,
@@ -50,18 +81,33 @@ export function SettingsTab({
   const [activePanel, setActivePanel] = useState<MasterPanel>(null);
   const [confirmClear, setConfirmClear] = useState<boolean>(false);
   const [toast, setToast] = useState<string>('');
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [savingHome, setSavingHome] = useState<boolean>(false);
+  const [refreshingCache, setRefreshingCache] = useState<boolean>(false);
 
-  // Editor state for Masters
+  const restoreInputRef = useRef<HTMLInputElement | null>(null);
+  const mergeInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Generic master editor state
   const [editId, setEditId] = useState<string | null>(null);
   const [editName, setEditName] = useState<string>('');
   const [editIcon, setEditIcon] = useState<string>('📦');
   const [editColor, setEditColor] = useState<string>('#007AFF');
   const [showEditor, setShowEditor] = useState<boolean>(false);
 
+  // Vehicle master editor fields
+  const [vehReg, setVehReg] = useState<string>('');
+  const [vehFuelType, setVehFuelType] = useState<FuelType>('petrol');
+  const [vehTankL, setVehTankL] = useState<string>('50');
+  const [vehRate, setVehRate] = useState<string>('102.6');
+
+  const vehicleStats = useMemo(
+    () => computeVehicleLifetimeStats(data.vehicles, data.trips, data.journeyEntries),
+    [data.vehicles, data.trips, data.journeyEntries]
+  );
+
   const flash = (msg: string) => {
     setToast(msg);
-    window.setTimeout(() => setToast(''), 2800);
+    window.setTimeout(() => setToast(''), 3200);
   };
 
   const openAddMaster = (panel: MasterPanel) => {
@@ -69,6 +115,10 @@ export function SettingsTab({
     setEditName('');
     setEditIcon(panel === 'modes' ? '📱' : '📦');
     setEditColor(MASTER_COLORS[0]);
+    setVehReg('');
+    setVehFuelType('petrol');
+    setVehTankL('50');
+    setVehRate('102.6');
     setShowEditor(true);
   };
 
@@ -91,6 +141,16 @@ export function SettingsTab({
     setEditId(mode.id);
     setEditName(mode.name);
     setEditIcon(mode.icon);
+    setShowEditor(true);
+  };
+
+  const openEditVehicle = (veh: VehicleItem) => {
+    setEditId(veh.id);
+    setEditName(veh.name);
+    setVehReg(veh.registration || '');
+    setVehFuelType(veh.fuelType);
+    setVehTankL(String(veh.tankCapacityL));
+    setVehRate(veh.defaultFuelPrice !== undefined ? String(veh.defaultFuelPrice) : '');
     setShowEditor(true);
   };
 
@@ -144,13 +204,48 @@ export function SettingsTab({
           { id: generateId('pm'), name: trimmed, icon: editIcon },
         ]);
       }
+    } else if (activePanel === 'vehicles') {
+      const tank = Math.max(5, parseFloat(vehTankL) || 50);
+      const rateVal = parseFloat(vehRate);
+      const defaultFuelPrice = Number.isFinite(rateVal) && rateVal > 0 ? rateVal : undefined;
+      if (editId) {
+        onSaveVehicles(
+          data.vehicles.map((v) =>
+            v.id === editId
+              ? {
+                  ...v,
+                  name: trimmed,
+                  registration: vehReg.trim() || undefined,
+                  fuelType: vehFuelType,
+                  tankCapacityL: tank,
+                  defaultFuelPrice,
+                }
+              : v
+          )
+        );
+      } else {
+        onSaveVehicles([
+          ...data.vehicles,
+          {
+            id: generateId('veh'),
+            name: trimmed,
+            registration: vehReg.trim() || undefined,
+            fuelType: vehFuelType,
+            tankCapacityL: tank,
+            defaultFuelPrice,
+          },
+        ]);
+      }
     }
 
     setShowEditor(false);
     flash(editId ? 'Master item updated' : 'Master item added');
   };
 
-  const deleteMasterItem = (kind: 'categories' | 'payers' | 'modes', id: string) => {
+  const deleteMasterItem = (
+    kind: 'categories' | 'payers' | 'modes' | 'vehicles',
+    id: string
+  ) => {
     if (kind === 'categories') {
       if (data.categories.length <= 1) {
         flash('At least one category must remain.');
@@ -163,17 +258,19 @@ export function SettingsTab({
         return;
       }
       onSavePayers(data.payers.filter((p) => p.id !== id));
-    } else {
+    } else if (kind === 'modes') {
       if (data.paymentModes.length <= 1) {
         flash('At least one payment mode must remain.');
         return;
       }
       onSavePaymentModes(data.paymentModes.filter((m) => m.id !== id));
+    } else {
+      onSaveVehicles(data.vehicles.filter((v) => v.id !== id));
     }
     flash('Item deleted');
   };
 
-  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+  const handleRestoreFile = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
@@ -181,9 +278,27 @@ export function SettingsTab({
       if (typeof reader.result === 'string') {
         try {
           onImportJSON(reader.result);
-          flash('Backup restored successfully');
+          flash('Full backup restored successfully');
         } catch (err) {
           flash(err instanceof Error ? err.message : 'Invalid backup file');
+        }
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const handleMergeFile = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        try {
+          const summary = onMergeJSON(reader.result);
+          flash(summary);
+        } catch (err) {
+          flash(err instanceof Error ? err.message : 'Unable to merge JSON file');
         }
       }
     };
@@ -198,7 +313,9 @@ export function SettingsTab({
         ? 'Expense Categories'
         : activePanel === 'payers'
         ? 'Who Spent (People)'
-        : 'Payment Modes';
+        : activePanel === 'modes'
+        ? 'Payment Modes'
+        : 'Vehicles & Lifetime Stats';
 
     return (
       <div className="page-content">
@@ -211,7 +328,7 @@ export function SettingsTab({
               setShowEditor(false);
             }}
           >
-            ‹ Settings
+            ‹ Masters
           </button>
           <h3>{panelTitle}</h3>
           <button
@@ -245,6 +362,8 @@ export function SettingsTab({
                   ? 'Name (e.g., Me, Wife, Son)'
                   : activePanel === 'modes'
                   ? 'Mode (e.g., UPI, Cash, FASTag)'
+                  : activePanel === 'vehicles'
+                  ? 'Vehicle name (e.g., Mercedes E250, XUV500)'
                   : 'Category name'
               }
               value={editName}
@@ -252,6 +371,52 @@ export function SettingsTab({
               className="ios-standalone-input"
               autoFocus
             />
+
+            {activePanel === 'vehicles' && (
+              <>
+                <input
+                  type="text"
+                  placeholder="Registration # (optional)"
+                  value={vehReg}
+                  onChange={(e) => setVehReg(e.target.value)}
+                  className="ios-standalone-input"
+                />
+                <div className="picker-block">
+                  <span className="ios-section-label">FUEL TYPE</span>
+                  <div className="pill-wrap">
+                    {FUEL_TYPES.map((ft) => (
+                      <button
+                        key={ft}
+                        type="button"
+                        className={`mode-pill ${vehFuelType === ft ? 'active' : ''}`}
+                        onClick={() => setVehFuelType(ft)}
+                      >
+                        {FUEL_TYPE_META[ft].label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="inline-search-row" style={{ marginBottom: 12 }}>
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    placeholder="Tank (L)"
+                    value={vehTankL}
+                    onChange={(e) => setVehTankL(e.target.value)}
+                    className="inline-search-input"
+                  />
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    step="any"
+                    placeholder="Default ₹/L"
+                    value={vehRate}
+                    onChange={(e) => setVehRate(e.target.value)}
+                    className="inline-search-input"
+                  />
+                </div>
+              </>
+            )}
 
             {(activePanel === 'categories' || activePanel === 'modes') && (
               <div className="picker-block">
@@ -386,6 +551,57 @@ export function SettingsTab({
                 </div>
               </div>
             ))}
+
+          {activePanel === 'vehicles' &&
+            data.vehicles.map((v) => {
+              const st = vehicleStats.get(v.id);
+              return (
+                <div key={v.id} className="master-row">
+                  <div className="master-row-left">
+                    <span className="settings-icon-badge indigo">
+                      <Car size={15} />
+                    </span>
+                    <div>
+                      <div className="master-row-name">
+                        {v.name} {v.registration ? `(${v.registration})` : ''}
+                      </div>
+                      <div className="settings-row-sub">
+                        {FUEL_TYPE_META[v.fuelType].label} · {v.tankCapacityL}L tank
+                        {v.defaultFuelPrice ? ` · ₹${v.defaultFuelPrice}/L` : ''}
+                      </div>
+                      {st && st.tripCount > 0 && (
+                        <div className="veh-lifetime-line">
+                          Lifetime: {st.tripCount} {st.tripCount === 1 ? 'trip' : 'trips'} ·{' '}
+                          {st.totalKm} km
+                          {st.avgKmpl !== null ? ` · ${st.avgKmpl} km/L` : ''}
+                          {st.avgFuelCostPerKm !== null
+                            ? ` · ${formatINR(st.avgFuelCostPerKm, true)}/km`
+                            : ''}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <div className="master-row-actions">
+                    <button
+                      type="button"
+                      className="icon-circle-btn"
+                      onClick={() => openEditVehicle(v)}
+                      aria-label={`Edit ${v.name}`}
+                    >
+                      <Pencil size={15} />
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-circle-btn danger"
+                      onClick={() => deleteMasterItem('vehicles', v.id)}
+                      aria-label={`Delete ${v.name}`}
+                    >
+                      <Trash2 size={15} />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
         </div>
 
         <button
@@ -414,7 +630,7 @@ export function SettingsTab({
             <span className="settings-icon-badge indigo">
               <MapIcon size={16} />
             </span>
-            <span className="settings-row-label">My Trips (Switch / Create)</span>
+            <span className="settings-row-label">My Trips (Switch / Create / Sync)</span>
             <span className="settings-row-val">{data.trips.length}</span>
             <ChevronRight size={16} className="chevron" />
           </button>
@@ -467,19 +683,104 @@ export function SettingsTab({
             <span className="settings-row-val">{data.paymentModes.length}</span>
             <ChevronRight size={16} className="chevron" />
           </button>
+
+          <button
+            type="button"
+            className="settings-row-btn"
+            onClick={() => setActivePanel('vehicles')}
+          >
+            <span className="settings-icon-badge orange">
+              <Car size={16} />
+            </span>
+            <span className="settings-row-label">Vehicles &amp; Lifetime Stats</span>
+            <span className="settings-row-val">{data.vehicles.length}</span>
+            <ChevronRight size={16} className="chevron" />
+          </button>
+        </div>
+      </div>
+
+      {/* Saved Home Location */}
+      <div className="ios-section">
+        <div className="ios-section-header">
+          <span>SAVED HOME LOCATION (DISTANCE FROM HOME)</span>
+        </div>
+        <div className="ios-grouped-card">
+          <div className="master-row">
+            <div className="master-row-left">
+              <span className="settings-icon-badge blue">
+                <Home size={16} />
+              </span>
+              <div>
+                <div className="master-row-name">
+                  {data.settings.homeLocation ? data.settings.homeLocation.name : 'Not Set'}
+                </div>
+                <div className="settings-row-sub">
+                  {data.settings.homeLocation
+                    ? `${data.settings.homeLocation.lat.toFixed(4)}, ${data.settings.homeLocation.lon.toFixed(4)}${
+                        data.settings.homeLocation.elevationM !== undefined
+                          ? ` · ${data.settings.homeLocation.elevationM} m`
+                          : ''
+                      }`
+                    : 'Save once to see km from Home on all trips'}
+                </div>
+              </div>
+            </div>
+            <div className="master-row-actions">
+              <button
+                type="button"
+                className="ios-mini-btn primary"
+                disabled={savingHome}
+                onClick={async () => {
+                  setSavingHome(true);
+                  try {
+                    const pt = await captureCurrentGpsCheckpoint();
+                    onUpdateSettings({
+                      homeLocation: {
+                        name: pt.place || 'Home',
+                        lat: pt.lat,
+                        lon: pt.lon,
+                        elevationM: pt.elevationM,
+                        updatedAt: new Date().toISOString(),
+                      },
+                    });
+                    flash(`Home saved: ${pt.place || 'Current GPS'}`);
+                  } catch (err) {
+                    flash(err instanceof Error ? err.message : 'Unable to capture GPS');
+                  } finally {
+                    setSavingHome(false);
+                  }
+                }}
+              >
+                <Navigation size={12} /> {savingHome ? '...' : 'Set GPS'}
+              </button>
+              {data.settings.homeLocation && (
+                <button
+                  type="button"
+                  className="icon-circle-btn danger"
+                  onClick={() => {
+                    onUpdateSettings({ homeLocation: undefined });
+                    flash('Home location cleared');
+                  }}
+                  aria-label="Clear home location"
+                >
+                  <Trash2 size={14} />
+                </button>
+              )}
+            </div>
+          </div>
         </div>
       </div>
 
       {/* Auto-Capture & Display Preferences */}
       <div className="ios-section">
         <div className="ios-section-header">
-          <span>AUTO-CAPTURE & PREFERENCES</span>
+          <span>AUTO-CAPTURE &amp; PREFERENCES</span>
         </div>
         <div className="ios-grouped-card">
           <label className="settings-toggle-row">
             <div>
-              <div className="settings-row-label">Auto-Capture Date & Time</div>
-              <div className="settings-row-sub">Pre-fill current local date & time</div>
+              <div className="settings-row-label">Auto-Capture Date &amp; Time</div>
+              <div className="settings-row-sub">Pre-fill current local date &amp; time</div>
             </div>
             <input
               type="checkbox"
@@ -519,18 +820,35 @@ export function SettingsTab({
         </div>
       </div>
 
-      {/* Backup & Data Management */}
+      {/* Backup, Two-Phone Merge & App Cache */}
       <div className="ios-section">
         <div className="ios-section-header">
-          <span>DATA & BACKUP (LOCAL DEVICE STORAGE)</span>
+          <span>DATA, TWO-PHONE SYNC &amp; APP UPDATE</span>
         </div>
         <div className="ios-grouped-card">
           <button
             type="button"
             className="settings-row-btn"
+            onClick={() => mergeInputRef.current?.click()}
+          >
+            <span className="settings-icon-badge green">
+              <GitMerge size={16} />
+            </span>
+            <div style={{ flex: 1 }}>
+              <div className="settings-row-label">Merge Trip / Backup (Two-Phone Sync)</div>
+              <div className="settings-row-sub">
+                Adds spouse&apos;s entries without overwriting yours
+              </div>
+            </div>
+            <ChevronRight size={16} className="chevron" />
+          </button>
+
+          <button
+            type="button"
+            className="settings-row-btn"
             onClick={() => {
               onExportJSON();
-              flash('Backup JSON downloaded');
+              flash('Full backup JSON downloaded');
             }}
           >
             <span className="settings-icon-badge teal">
@@ -543,12 +861,12 @@ export function SettingsTab({
           <button
             type="button"
             className="settings-row-btn"
-            onClick={() => fileInputRef.current?.click()}
+            onClick={() => restoreInputRef.current?.click()}
           >
             <span className="settings-icon-badge orange">
               <Upload size={16} />
             </span>
-            <span className="settings-row-label">Restore from JSON Backup</span>
+            <span className="settings-row-label">Restore Full Backup (Replaces Data)</span>
             <ChevronRight size={16} className="chevron" />
           </button>
 
@@ -566,13 +884,43 @@ export function SettingsTab({
             <span className="settings-row-label">Load Sample India Road Trip</span>
             <ChevronRight size={16} className="chevron" />
           </button>
+
+          <button
+            type="button"
+            className="settings-row-btn"
+            disabled={refreshingCache}
+            onClick={async () => {
+              setRefreshingCache(true);
+              flash('Refreshing app cache safely (keeping all local data)...');
+              await refreshAppCacheSafely();
+            }}
+          >
+            <span className="settings-icon-badge blue">
+              <RefreshCw size={16} />
+            </span>
+            <div style={{ flex: 1 }}>
+              <div className="settings-row-label">Refresh App Cache (Safe · Keeps Data)</div>
+              <div className="settings-row-sub">
+                Loads latest GitHub build without touching your saved trips
+              </div>
+            </div>
+            <ChevronRight size={16} className="chevron" />
+          </button>
         </div>
+
         <input
-          ref={fileInputRef}
+          ref={mergeInputRef}
           type="file"
           accept=".json,application/json"
           style={{ display: 'none' }}
-          onChange={handleFileChange}
+          onChange={handleMergeFile}
+        />
+        <input
+          ref={restoreInputRef}
+          type="file"
+          accept=".json,application/json"
+          style={{ display: 'none' }}
+          onChange={handleRestoreFile}
         />
       </div>
 
@@ -584,7 +932,7 @@ export function SettingsTab({
             className="ios-danger-btn full-width"
             onClick={() => setConfirmClear(true)}
           >
-            <Trash2 size={16} /> Clear All Trips & Expenses
+            <Trash2 size={16} /> Clear All Trips &amp; Expenses
           </button>
         ) : (
           <div className="confirm-delete-box">
@@ -614,13 +962,9 @@ export function SettingsTab({
       </div>
 
       <div className="about-footer">
-        <img
-          src="./nsn-crest.png"
-          alt="NSN Coat of Arms"
-          className="footer-crest"
-        />
-        <strong>NSN Trip Ledger v1.0</strong>
-        <span>Offline-First PWA · INR (₹) · Zero Password / Instant Access</span>
+        <img src="./nsn-crest.png" alt="NSN Coat of Arms" className="footer-crest" />
+        <strong>NSN Trip Ledger v{APP_VERSION}</strong>
+        <span>Offline-First PWA · INR (₹) · Zero Password · Zero API Keys</span>
       </div>
     </div>
   );

@@ -3,19 +3,23 @@ import {
   AlertTriangle,
   Calendar,
   Clock,
+  CloudSun,
   Compass,
   Fuel,
   Gauge,
   MapPin,
+  Mountain,
   Navigation,
   Trash2,
   X,
 } from 'lucide-react';
+import { TRIP_PHASE_META } from '../defaults';
 import { formatINR, getNowDateStr, getNowTimeStr } from '../engine';
 import {
   calcFuelCostPerKm,
   calculateGpsLegDistance,
   captureCurrentGpsCheckpoint,
+  decodeWmoWeather,
   diffMinutes,
   DRIVING_CONDITION_META,
   formatDuration,
@@ -24,7 +28,24 @@ import {
   round1,
   round2,
 } from '../journeyEngine';
-import type { DrivingCondition, JourneyEntry } from '../types';
+import type {
+  DrivingCondition,
+  JourneyEntry,
+  PayerItem,
+  PaymentModeItem,
+  TripPhase,
+} from '../types';
+
+export interface RefuelExpenseSync {
+  amount: number;
+  payerId: string;
+  paymentModeId: string;
+  title: string;
+  date: string;
+  time: string;
+  place?: string;
+  notes?: string;
+}
 
 interface JourneyModalProps {
   tripId: string;
@@ -32,15 +53,19 @@ interface JourneyModalProps {
   prevEntry: JourneyEntry | null;
   firstOdoKm: number | null;
   lastFuelPrice: number | null;
+  payers: PayerItem[];
+  paymentModes: PaymentModeItem[];
   onClose: () => void;
   onSave: (
     payload: Omit<JourneyEntry, 'id' | 'createdAt' | 'updatedAt'>,
-    existingId?: string
+    existingId?: string,
+    refuelSync?: RefuelExpenseSync
   ) => void;
   onDelete?: (id: string) => void;
 }
 
 const CONDITIONS: DrivingCondition[] = ['highway', 'city', 'ghat', 'mixed'];
+const PHASES: TripPhase[] = ['outbound', 'local', 'return'];
 
 export function JourneyModal({
   tripId,
@@ -48,6 +73,8 @@ export function JourneyModal({
   prevEntry,
   firstOdoKm,
   lastFuelPrice,
+  payers,
+  paymentModes,
   onClose,
   onSave,
   onDelete,
@@ -89,15 +116,37 @@ export function JourneyModal({
   const [drivingCondition, setDrivingCondition] = useState<DrivingCondition>(
     entry?.drivingCondition || 'highway'
   );
+  const [phase, setPhase] = useState<TripPhase>(
+    entry?.phase || prevEntry?.phase || 'outbound'
+  );
   const [isRefuelStop, setIsRefuelStop] = useState<boolean>(entry?.isRefuelStop ?? false);
+  const [isFullTank, setIsFullTank] = useState<boolean>(entry?.isFullTank ?? false);
   const [refuelLitres, setRefuelLitres] = useState<string>(
     entry?.refuelLitres !== undefined ? String(entry.refuelLitres) : ''
   );
 
-  // GPS fields
+  // 1-Tap Refuel Sync to Expenses
+  const [syncToExpenses, setSyncToExpenses] = useState<boolean>(false);
+  const [syncPayerId, setSyncPayerId] = useState<string>(payers[0]?.id || 'payer_me');
+  const [syncModeId, setSyncModeId] = useState<string>(paymentModes[0]?.id || 'pm_upi');
+
+  // GPS, Elevation & Auto Weather Stamp
   const [lat, setLat] = useState<string>(entry?.lat !== undefined ? String(entry.lat) : '');
   const [lon, setLon] = useState<string>(entry?.lon !== undefined ? String(entry.lon) : '');
   const [accuracyM, setAccuracyM] = useState<number | undefined>(entry?.accuracyM);
+  const [elevationM, setElevationM] = useState<string>(
+    entry?.elevationM !== undefined ? String(entry.elevationM) : ''
+  );
+  const [elevationSource, setElevationSource] = useState<'gps' | 'dem' | undefined>(
+    entry?.elevationSource
+  );
+  const [weatherTempC, setWeatherTempC] = useState<string>(
+    entry?.weatherTempC !== undefined ? String(entry.weatherTempC) : ''
+  );
+  const [weatherCode, setWeatherCode] = useState<number | undefined>(entry?.weatherCode);
+  const [weatherDesc, setWeatherDesc] = useState<string>(entry?.weatherDesc || '');
+  const [weatherWindKmh, setWeatherWindKmh] = useState<number | undefined>(entry?.weatherWindKmh);
+
   const [gpsDistanceKm, setGpsDistanceKm] = useState<number | undefined>(entry?.gpsDistanceKm);
   const [gpsDistanceMode, setGpsDistanceMode] = useState<'road' | 'direct' | undefined>(
     entry?.gpsDistanceMode
@@ -110,7 +159,6 @@ export function JourneyModal({
   const [confirmDelete, setConfirmDelete] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string>('');
 
-  // Live two-way fuel conversion handlers
   const handleL100Change = (val: string) => {
     setConsumptionL100(val);
     const n = parseFloat(val);
@@ -131,7 +179,6 @@ export function JourneyModal({
     }
   };
 
-  // Live instant telemetry preview while user types
   const livePreview = useMemo(() => {
     const odoVal = parseFloat(odometerKm);
     const hasOdo = Number.isFinite(odoVal) && odoVal > 0;
@@ -141,11 +188,8 @@ export function JourneyModal({
     let odoLowerWarning = false;
     if (hasOdo && typeof prevOdo === 'number' && prevOdo > 0) {
       const diff = round1(odoVal - prevOdo);
-      if (diff < 0) {
-        odoLowerWarning = true;
-      } else {
-        legKm = diff;
-      }
+      if (diff < 0) odoLowerWarning = true;
+      else legKm = diff;
     }
 
     const baseStartOdo = firstOdoKm ?? prevOdo ?? null;
@@ -184,6 +228,12 @@ export function JourneyModal({
         ? round2(estCumFuel * priceVal)
         : null;
 
+    const litVal = parseFloat(refuelLitres);
+    const refuelBillInr =
+      Number.isFinite(litVal) && litVal > 0 && Number.isFinite(priceVal) && priceVal > 0
+        ? round2(litVal * priceVal)
+        : null;
+
     return {
       legKm,
       cumKm,
@@ -195,21 +245,49 @@ export function JourneyModal({
       costPerKm,
       estCumFuel,
       estCumCost,
+      refuelBillInr,
     };
-  }, [odometerKm, prevEntry, firstOdoKm, date, time, breakMin, consumptionL100, fuelPrice]);
+  }, [
+    odometerKm,
+    prevEntry,
+    firstOdoKm,
+    date,
+    time,
+    breakMin,
+    consumptionL100,
+    fuelPrice,
+    refuelLitres,
+  ]);
 
   const handleCaptureGps = async () => {
     setGpsLoading(true);
-    setGpsStatus('Acquiring GPS fix...');
+    setGpsStatus('Acquiring GPS, Elevation & Weather...');
     try {
       const pt = await captureCurrentGpsCheckpoint();
       setLat(String(pt.lat));
       setLon(String(pt.lon));
       setAccuracyM(pt.accuracyM);
+      if (pt.elevationM !== undefined) {
+        setElevationM(String(pt.elevationM));
+        setElevationSource(pt.elevationSource);
+      }
+      if (pt.weatherTempC !== undefined) setWeatherTempC(String(pt.weatherTempC));
+      if (pt.weatherCode !== undefined) setWeatherCode(pt.weatherCode);
+      if (pt.weatherDesc) setWeatherDesc(pt.weatherDesc);
+      if (pt.weatherWindKmh !== undefined) setWeatherWindKmh(pt.weatherWindKmh);
       if (pt.place) {
         if (!place.trim()) setPlace(pt.place);
         if (!label.trim()) setLabel(pt.place);
       }
+
+      const envBits = [
+        pt.elevationM !== undefined ? `${pt.elevationM}m` : '',
+        pt.weatherTempC !== undefined
+          ? `${pt.weatherTempC}°C ${pt.weatherDesc || ''}`.trim()
+          : '',
+      ]
+        .filter(Boolean)
+        .join(' · ');
 
       if (
         prevEntry &&
@@ -227,12 +305,14 @@ export function JourneyModal({
         setGpsDistanceKm(leg.distanceKm);
         setGpsDistanceMode(leg.mode);
         setGpsStatus(
-          `GPS locked (±${pt.accuracyM}m) · ${leg.distanceKm} km ${
-            leg.mode === 'road' ? 'road distance' : 'direct GPS'
-          } from ${prevEntry.place || prevEntry.label}`
+          `GPS locked · +${leg.distanceKm} km (${leg.mode})${envBits ? ` · ${envBits}` : ''}`
         );
       } else {
-        setGpsStatus(`GPS locked (±${pt.accuracyM}m)${pt.place ? ` · ${pt.place}` : ''}`);
+        setGpsStatus(
+          `GPS locked (±${pt.accuracyM}m)${envBits ? ` · ${envBits}` : ''}${
+            pt.place ? ` · ${pt.place}` : ''
+          }`
+        );
       }
     } catch (err) {
       setGpsStatus(err instanceof Error ? err.message : 'Unable to fetch GPS coordinates.');
@@ -250,6 +330,8 @@ export function JourneyModal({
     const parsedPrice = parseFloat(fuelPrice);
     const parsedBreak = parseInt(breakMin, 10);
     const parsedRefuel = parseFloat(refuelLitres);
+    const parsedElev = parseFloat(elevationM);
+    const parsedTemp = parseFloat(weatherTempC);
 
     const hasOdo = Number.isFinite(parsedOdo) && parsedOdo > 0;
     const hasGps = Number.isFinite(parsedLat) && Number.isFinite(parsedLon);
@@ -278,6 +360,26 @@ export function JourneyModal({
       place.trim() ||
       (isFirstStop ? 'Trip Start' : `Checkpoint (${hasOdo ? `${Math.round(parsedOdo)} km` : time})`);
 
+    let refuelSyncPayload: RefuelExpenseSync | undefined;
+    if (
+      !isEdit &&
+      isRefuelStop &&
+      syncToExpenses &&
+      livePreview.refuelBillInr !== null &&
+      livePreview.refuelBillInr > 0
+    ) {
+      refuelSyncPayload = {
+        amount: livePreview.refuelBillInr,
+        payerId: syncPayerId,
+        paymentModeId: syncModeId,
+        title: `${isFullTank ? 'Full Tank Refuel' : 'Fuel Refuel'} (${parsedRefuel} L @ ₹${parsedPrice}/L)`,
+        date: date || getNowDateStr(),
+        time: time || getNowTimeStr(),
+        place: place.trim() || undefined,
+        notes: hasOdo ? `Synced from Journey · Odo ${round1(parsedOdo)} km` : 'Synced from Journey',
+      };
+    }
+
     onSave(
       {
         tripId,
@@ -293,7 +395,9 @@ export function JourneyModal({
         breakMin:
           Number.isFinite(parsedBreak) && parsedBreak > 0 ? parsedBreak : undefined,
         drivingCondition,
+        phase,
         isRefuelStop,
+        isFullTank: isRefuelStop ? isFullTank : false,
         refuelLitres:
           isRefuelStop && Number.isFinite(parsedRefuel) && parsedRefuel > 0
             ? round2(parsedRefuel)
@@ -304,10 +408,17 @@ export function JourneyModal({
         lat: hasGps ? Number(parsedLat.toFixed(6)) : undefined,
         lon: hasGps ? Number(parsedLon.toFixed(6)) : undefined,
         accuracyM,
+        elevationM: Number.isFinite(parsedElev) ? Math.round(parsedElev) : undefined,
+        elevationSource: Number.isFinite(parsedElev) ? elevationSource || 'dem' : undefined,
+        weatherTempC: Number.isFinite(parsedTemp) ? round1(parsedTemp) : undefined,
+        weatherCode,
+        weatherDesc: weatherDesc.trim() || undefined,
+        weatherWindKmh,
         place: place.trim() || undefined,
         notes: notes.trim() || undefined,
       },
-      entry?.id
+      entry?.id,
+      refuelSyncPayload
     );
   };
 
@@ -315,6 +426,8 @@ export function JourneyModal({
     e.preventDefault();
     submitCheckpoint();
   };
+
+  const weatherBadge = weatherCode !== undefined ? decodeWmoWeather(weatherCode).emoji : '🌤️';
 
   return (
     <div className="ios-sheet-backdrop" onClick={onClose}>
@@ -436,7 +549,7 @@ export function JourneyModal({
           {/* Fuel Consumption & Petrol Price */}
           <div className="ios-form-section">
             <label className="ios-section-label">
-              FUEL CONSUMPTION (UP TO NOW) & PETROL RATE
+              FUEL CONSUMPTION (UP TO NOW) &amp; PETROL RATE
             </label>
             <div className="ios-grouped-card">
               <div className="ios-field-row">
@@ -485,9 +598,9 @@ export function JourneyModal({
             </div>
           </div>
 
-          {/* GPS Position & Time */}
+          {/* GPS Position, Elevation, Weather & Time */}
           <div className="ios-form-section">
-            <label className="ios-section-label">GPS POSITION, PLACE & TIME</label>
+            <label className="ios-section-label">GPS POSITION, ELEVATION, WEATHER &amp; TIME</label>
             <div className="ios-grouped-card">
               <div className="ios-field-row">
                 <span className="ios-field-label icon-label">
@@ -606,12 +719,66 @@ export function JourneyModal({
                   />
                 </div>
               </div>
+
+              <div className="ios-field-row">
+                <span className="ios-field-label icon-label">
+                  <Mountain size={15} /> Elevation (m)
+                </span>
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  placeholder="Auto via GPS (e.g., 411)"
+                  value={elevationM}
+                  onChange={(e) => setElevationM(e.target.value)}
+                  className="ios-field-input"
+                />
+              </div>
+
+              <div className="ios-field-row">
+                <span className="ios-field-label icon-label">
+                  <CloudSun size={15} /> Temp (°C)
+                </span>
+                <div className="ios-inline-actions">
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    step="any"
+                    placeholder="Auto via GPS"
+                    value={weatherTempC}
+                    onChange={(e) => setWeatherTempC(e.target.value)}
+                    className="ios-field-input compact"
+                  />
+                  {weatherDesc && (
+                    <span className="weather-mini-tag">
+                      {weatherBadge} {weatherDesc}
+                    </span>
+                  )}
+                </div>
+              </div>
             </div>
           </div>
 
-          {/* Driving Condition & Optional Refuel Tag */}
+          {/* Trip Phase, Road Condition & Refuel + Sync to Expenses */}
           <div className="ios-form-section">
-            <label className="ios-section-label">ROAD CONDITION & OPTIONAL REFUEL</label>
+            <label className="ios-section-label">TRIP PHASE &amp; ROAD CONDITION</label>
+            <div className="pill-wrap" style={{ marginBottom: 8 }}>
+              {PHASES.map((ph) => {
+                const meta = TRIP_PHASE_META[ph];
+                const active = phase === ph;
+                return (
+                  <button
+                    key={ph}
+                    type="button"
+                    className={`mode-pill ${active ? 'active' : ''}`}
+                    onClick={() => setPhase(ph)}
+                  >
+                    <span>{meta.emoji}</span>
+                    <span>{meta.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
             <div className="pill-wrap" style={{ marginBottom: 10 }}>
               {CONDITIONS.map((cond) => {
                 const meta = DRIVING_CONDITION_META[cond];
@@ -634,7 +801,9 @@ export function JourneyModal({
               <label className="settings-toggle-row">
                 <div>
                   <div className="settings-row-label">Refuel Stop</div>
-                  <div className="settings-row-sub">Log litres pumped to cross-check real mileage</div>
+                  <div className="settings-row-sub">
+                    Log litres pumped for tank gauge &amp; pump calibration
+                  </div>
                 </div>
                 <input
                   type="checkbox"
@@ -645,19 +814,87 @@ export function JourneyModal({
               </label>
 
               {isRefuelStop && (
-                <div className="ios-field-row">
-                  <span className="ios-field-label">Litres Filled (L)</span>
-                  <input
-                    type="number"
-                    inputMode="decimal"
-                    step="any"
-                    min="0"
-                    placeholder="e.g., 35.5"
-                    value={refuelLitres}
-                    onChange={(e) => setRefuelLitres(e.target.value)}
-                    className="ios-field-input"
-                  />
-                </div>
+                <>
+                  <label className="settings-toggle-row">
+                    <div>
+                      <div className="settings-row-label">Full Tank Fill-Up</div>
+                      <div className="settings-row-sub">
+                        Resets Virtual Tank DTE &amp; calibrates cluster km/L
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      className="ios-switch"
+                      checked={isFullTank}
+                      onChange={(e) => setIsFullTank(e.target.checked)}
+                    />
+                  </label>
+
+                  <div className="ios-field-row">
+                    <span className="ios-field-label">Litres Filled (L)</span>
+                    <input
+                      type="number"
+                      inputMode="decimal"
+                      step="any"
+                      min="0"
+                      placeholder="e.g., 35.5"
+                      value={refuelLitres}
+                      onChange={(e) => setRefuelLitres(e.target.value)}
+                      className="ios-field-input"
+                    />
+                  </div>
+
+                  {!isEdit && (
+                    <>
+                      <label className="settings-toggle-row">
+                        <div>
+                          <div className="settings-row-label">Sync to Expenses Tab</div>
+                          <div className="settings-row-sub">
+                            {livePreview.refuelBillInr !== null
+                              ? `Auto-add ${formatINR(livePreview.refuelBillInr)} Fuel expense`
+                              : 'Enter Litres & Petrol ₹/L to auto-log bill'}
+                          </div>
+                        </div>
+                        <input
+                          type="checkbox"
+                          className="ios-switch"
+                          checked={syncToExpenses}
+                          onChange={(e) => setSyncToExpenses(e.target.checked)}
+                        />
+                      </label>
+
+                      {syncToExpenses && (
+                        <div className="ios-field-row">
+                          <span className="ios-field-label">Who / Mode</span>
+                          <div className="ios-inline-actions">
+                            <select
+                              value={syncPayerId}
+                              onChange={(e) => setSyncPayerId(e.target.value)}
+                              className="ios-filter-select compact-sel"
+                            >
+                              {payers.map((p) => (
+                                <option key={p.id} value={p.id}>
+                                  {p.name}
+                                </option>
+                              ))}
+                            </select>
+                            <select
+                              value={syncModeId}
+                              onChange={(e) => setSyncModeId(e.target.value)}
+                              className="ios-filter-select compact-sel"
+                            >
+                              {paymentModes.map((m) => (
+                                <option key={m.id} value={m.id}>
+                                  {m.icon} {m.name.split(' ')[0]}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </>
               )}
 
               <div className="ios-field-row">

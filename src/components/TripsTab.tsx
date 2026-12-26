@@ -1,4 +1,4 @@
-import { CheckCircle2, Pencil, Plus } from 'lucide-react';
+import { CheckCircle2, Pencil, Plus, Share2 } from 'lucide-react';
 import { TRIP_TYPE_META } from '../defaults';
 import { formatINR, formatShortDate } from '../engine';
 import type { Expense, Trip } from '../types';
@@ -10,6 +10,7 @@ interface TripsTabProps {
   onSelectTrip: (tripId: string) => void;
   onCreateTrip: () => void;
   onEditTrip: (trip: Trip) => void;
+  onShareTripJSON: (trip: Trip) => void;
 }
 
 export function TripsTab({
@@ -19,6 +20,7 @@ export function TripsTab({
   onSelectTrip,
   onCreateTrip,
   onEditTrip,
+  onShareTripJSON,
 }: TripsTabProps) {
   const activeTrips = trips.filter((t) => t.status === 'active');
   const completedTrips = trips.filter((t) => t.status === 'completed');
@@ -54,20 +56,35 @@ export function TripsTab({
               <div className="trip-card-meta">
                 {meta.label} · {formatShortDate(trip.startDate)}
                 {trip.endDate ? ` – ${formatShortDate(trip.endDate)}` : ''}
+                {trip.vehicle ? ` · ${trip.vehicle}` : ''}
               </div>
             </div>
           </div>
-          <button
-            type="button"
-            className="icon-circle-btn"
-            onClick={(e) => {
-              e.stopPropagation();
-              onEditTrip(trip);
-            }}
-            aria-label={`Edit ${trip.name}`}
-          >
-            <Pencil size={15} />
-          </button>
+          <div className="master-row-actions">
+            <button
+              type="button"
+              className="icon-circle-btn"
+              onClick={(e) => {
+                e.stopPropagation();
+                onShareTripJSON(trip);
+              }}
+              aria-label={`Share ${trip.name} for Two-Phone Sync`}
+              title="Share Trip JSON (Two-Phone Sync)"
+            >
+              <Share2 size={15} />
+            </button>
+            <button
+              type="button"
+              className="icon-circle-btn"
+              onClick={(e) => {
+                e.stopPropagation();
+                onEditTrip(trip);
+              }}
+              aria-label={`Edit ${trip.name}`}
+            >
+              <Pencil size={15} />
+            </button>
+          </div>
         </div>
 
         <div className="trip-card-bottom">
