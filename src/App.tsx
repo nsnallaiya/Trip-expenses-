@@ -3,7 +3,7 @@ import { ChevronRight, Gauge, Home, List, PieChart, Plus, Settings } from 'lucid
 import { DashboardTab } from './components/DashboardTab';
 import { ExpenseModal } from './components/ExpenseModal';
 import { ExpensesTab } from './components/ExpensesTab';
-import { JourneyModal } from './components/JourneyModal';
+import { JourneyModal, type RefuelExpenseSync } from './components/JourneyModal';
 import { JourneyTab } from './components/JourneyTab';
 import { ReportsTab } from './components/ReportsTab';
 import { SettingsTab } from './components/SettingsTab';
@@ -15,17 +15,16 @@ import {
   DEFAULT_CATEGORIES,
   DEFAULT_PAYERS,
   DEFAULT_PAYMENT_MODES,
-  TRIP_TYPE_META,
+  DEFAULT_VEHICLES,
 } from './defaults';
 import {
   computeTripAnalytics,
   exportBackupJSON,
+  exportSingleTripJSON,
   exportTripToCSV,
-  formatDisplayTime,
-  formatINR,
-  formatShortDate,
   generateId,
   loadAppData,
+  mergeTripOrBackupJSON,
   parseBackupJSON,
   saveAppData,
 } from './engine';
@@ -34,18 +33,22 @@ import {
   computeJourneyAnalytics,
   exportJourneyToCSV,
   exportJourneyToGPX,
-  formatDuration,
+  fetchElevationAndWeather,
 } from './journeyEngine';
 import type {
   AppData,
   AppSettings,
+  BookingNote,
   CategoryItem,
+  ChecklistItem,
   Expense,
   JourneyEntry,
   PayerItem,
   PaymentModeItem,
+  SavedPlace,
   TabId,
   Trip,
+  VehicleItem,
 } from './types';
 
 export default function App() {
@@ -83,8 +86,14 @@ export default function App() {
 
   const journeyAnalytics = useMemo(() => {
     if (!activeTrip) return null;
-    return computeJourneyAnalytics(activeTrip, data.journeyEntries, data.expenses);
-  }, [activeTrip, data.journeyEntries, data.expenses]);
+    return computeJourneyAnalytics(
+      activeTrip,
+      data.journeyEntries,
+      data.expenses,
+      data.settings.homeLocation,
+      data.vehicles
+    );
+  }, [activeTrip, data.journeyEntries, data.expenses, data.settings.homeLocation, data.vehicles]);
 
   const prevJourneyForModal = useMemo(() => {
     if (!journeyAnalytics || journeyAnalytics.legs.length === 0) return null;
@@ -146,8 +155,7 @@ export default function App() {
     setEditingExpense(null);
   };
 
-
-  // --- Journey CRUD ---
+  // --- Journey CRUD (with optional 1-tap Refuel Sync to Expenses) ---
   const handleOpenAddJourney = () => {
     if (!activeTrip) {
       setEditingTrip(null);
@@ -160,25 +168,55 @@ export default function App() {
 
   const handleSaveJourney = (
     payload: Omit<JourneyEntry, 'id' | 'createdAt' | 'updatedAt'>,
-    existingId?: string
+    existingId?: string,
+    refuelSync?: RefuelExpenseSync
   ) => {
     const now = new Date().toISOString();
     setData((prev) => {
-      if (existingId) {
-        return {
-          ...prev,
-          journeyEntries: prev.journeyEntries.map((j) =>
+      const nextJourney = existingId
+        ? prev.journeyEntries.map((j) =>
             j.id === existingId ? { ...j, ...payload, updatedAt: now } : j
-          ),
+          )
+        : [
+            {
+              ...payload,
+              id: generateId('jrn'),
+              createdAt: now,
+              updatedAt: now,
+            },
+            ...prev.journeyEntries,
+          ];
+
+      let nextExpenses = prev.expenses;
+      if (refuelSync && refuelSync.amount > 0) {
+        const fuelCatId =
+          prev.categories.find((c) => c.id === 'cat_fuel')?.id ||
+          prev.categories.find((c) => c.name.toLowerCase().includes('fuel'))?.id ||
+          prev.categories[0]?.id ||
+          'cat_fuel';
+        const syncedExpense: Expense = {
+          id: generateId('exp'),
+          tripId: payload.tripId,
+          amount: refuelSync.amount,
+          categoryId: fuelCatId,
+          payerId: refuelSync.payerId,
+          paymentModeId: refuelSync.paymentModeId,
+          title: refuelSync.title,
+          date: refuelSync.date,
+          time: refuelSync.time,
+          place: refuelSync.place,
+          notes: refuelSync.notes,
+          createdAt: now,
+          updatedAt: now,
         };
+        nextExpenses = [syncedExpense, ...prev.expenses];
       }
-      const created: JourneyEntry = {
-        ...payload,
-        id: generateId('jrn'),
-        createdAt: now,
-        updatedAt: now,
+
+      return {
+        ...prev,
+        journeyEntries: nextJourney,
+        expenses: nextExpenses,
       };
-      return { ...prev, journeyEntries: [created, ...prev.journeyEntries] };
     });
     setJourneyModalOpen(false);
     setEditingJourney(null);
@@ -206,19 +244,63 @@ export default function App() {
         `${a.date} ${a.time} ${a.createdAt}`.localeCompare(`${b.date} ${b.time} ${b.createdAt}`)
       );
 
-    if (gpsList.length < 2) return;
-    const updates = new Map<string, { km: number; mode: 'road' | 'direct' }>();
-    for (let i = 1; i < gpsList.length; i += 1) {
-      const prev = gpsList[i - 1];
+    if (gpsList.length === 0) return;
+
+    const updates = new Map<
+      string,
+      {
+        km?: number;
+        mode?: 'road' | 'direct';
+        elevationM?: number;
+        weatherTempC?: number;
+        weatherCode?: number;
+        weatherDesc?: string;
+        weatherWindKmh?: number;
+      }
+    >();
+
+    for (let i = 0; i < gpsList.length; i += 1) {
       const curr = gpsList[i];
+      if (typeof curr.lat !== 'number' || typeof curr.lon !== 'number') continue;
+
+      const patch: {
+        km?: number;
+        mode?: 'road' | 'direct';
+        elevationM?: number;
+        weatherTempC?: number;
+        weatherCode?: number;
+        weatherDesc?: string;
+        weatherWindKmh?: number;
+      } = {};
+
+      if (curr.elevationM === undefined || curr.weatherTempC === undefined) {
+        const env = await fetchElevationAndWeather(curr.lat, curr.lon);
+        if (curr.elevationM === undefined && env.elevationM !== undefined) {
+          patch.elevationM = env.elevationM;
+        }
+        if (curr.weatherTempC === undefined && env.weatherTempC !== undefined) {
+          patch.weatherTempC = env.weatherTempC;
+          patch.weatherCode = env.weatherCode;
+          patch.weatherDesc = env.weatherDesc;
+          patch.weatherWindKmh = env.weatherWindKmh;
+        }
+      }
+
+      if (i > 0) {
+        const prev = gpsList[i - 1];
+        if (typeof prev.lat === 'number' && typeof prev.lon === 'number') {
+          const res = await calculateGpsLegDistance(prev.lat, prev.lon, curr.lat, curr.lon);
+          patch.km = res.distanceKm;
+          patch.mode = res.mode;
+        }
+      }
+
       if (
-        typeof prev.lat === 'number' &&
-        typeof prev.lon === 'number' &&
-        typeof curr.lat === 'number' &&
-        typeof curr.lon === 'number'
+        patch.km !== undefined ||
+        patch.elevationM !== undefined ||
+        patch.weatherTempC !== undefined
       ) {
-        const res = await calculateGpsLegDistance(prev.lat, prev.lon, curr.lat, curr.lon);
-        updates.set(curr.id, { km: res.distanceKm, mode: res.mode });
+        updates.set(curr.id, patch);
       }
     }
 
@@ -229,9 +311,15 @@ export default function App() {
         if (!u) return j;
         return {
           ...j,
-          gpsDistanceKm: u.km,
-          gpsDistanceMode: u.mode,
-          distanceKm: j.source === 'gps_checkpoint' ? u.km : j.distanceKm,
+          gpsDistanceKm: u.km ?? j.gpsDistanceKm,
+          gpsDistanceMode: u.mode ?? j.gpsDistanceMode,
+          distanceKm: j.source === 'gps_checkpoint' && u.km !== undefined ? u.km : j.distanceKm,
+          elevationM: u.elevationM ?? j.elevationM,
+          elevationSource: u.elevationM !== undefined ? 'dem' : j.elevationSource,
+          weatherTempC: u.weatherTempC ?? j.weatherTempC,
+          weatherCode: u.weatherCode ?? j.weatherCode,
+          weatherDesc: u.weatherDesc ?? j.weatherDesc,
+          weatherWindKmh: u.weatherWindKmh ?? j.weatherWindKmh,
         };
       }),
     }));
@@ -284,6 +372,25 @@ export default function App() {
     setActiveTab('dashboard');
   };
 
+  const handleUpdateTripDestination = (tripId: string, dest: SavedPlace | undefined) => {
+    setData((prev) => ({
+      ...prev,
+      trips: prev.trips.map((t) =>
+        t.id === tripId ? { ...t, currentDestination: dest } : t
+      ),
+    }));
+  };
+
+  const handleUpdateTripKit = (
+    tripId: string,
+    patch: { checklist?: ChecklistItem[]; bookings?: BookingNote[] }
+  ) => {
+    setData((prev) => ({
+      ...prev,
+      trips: prev.trips.map((t) => (t.id === tripId ? { ...t, ...patch } : t)),
+    }));
+  };
+
   // --- Masters & Settings ---
   const handleUpdateSettings = (patch: Partial<AppSettings>) => {
     setData((prev) => ({ ...prev, settings: { ...prev.settings, ...patch } }));
@@ -301,7 +408,13 @@ export default function App() {
     setData((prev) => ({ ...prev, paymentModes: items }));
   };
 
-  const handleResetDefaultMasters = (kind: 'categories' | 'payers' | 'modes') => {
+  const handleSaveVehicles = (items: VehicleItem[]) => {
+    setData((prev) => ({ ...prev, vehicles: items }));
+  };
+
+  const handleResetDefaultMasters = (
+    kind: 'categories' | 'payers' | 'modes' | 'vehicles'
+  ) => {
     setData((prev) => {
       if (kind === 'categories') {
         return { ...prev, categories: DEFAULT_CATEGORIES.map((c) => ({ ...c })) };
@@ -309,7 +422,10 @@ export default function App() {
       if (kind === 'payers') {
         return { ...prev, payers: DEFAULT_PAYERS.map((p) => ({ ...p })) };
       }
-      return { ...prev, paymentModes: DEFAULT_PAYMENT_MODES.map((m) => ({ ...m })) };
+      if (kind === 'modes') {
+        return { ...prev, paymentModes: DEFAULT_PAYMENT_MODES.map((m) => ({ ...m })) };
+      }
+      return { ...prev, vehicles: DEFAULT_VEHICLES.map((v) => ({ ...v })) };
     });
   };
 
@@ -338,6 +454,12 @@ export default function App() {
     setActiveTab('dashboard');
   };
 
+  const handleMergeJSON = (text: string): string => {
+    const { mergedData, summary } = mergeTripOrBackupJSON(data, text);
+    setData(mergedData);
+    return summary;
+  };
+
   const handleClearAll = () => {
     setData(createEmptyAppData());
     setActiveTab('dashboard');
@@ -356,480 +478,266 @@ export default function App() {
       ? 'My Trips'
       : 'Masters & Settings';
 
-  // Lookup maps for print report
-  const catMap = useMemo(
-    () => new Map(data.categories.map((c) => [c.id, c])),
-    [data.categories]
-  );
-  const payerMap = useMemo(
-    () => new Map(data.payers.map((p) => [p.id, p])),
-    [data.payers]
-  );
-  const pmMap = useMemo(
-    () => new Map(data.paymentModes.map((m) => [m.id, m])),
-    [data.paymentModes]
-  );
-
-  const printExpenses = useMemo(() => {
-    if (!activeTrip) return [];
-    return data.expenses
-      .filter((e) => e.tripId === activeTrip.id)
-      .sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`));
-  }, [activeTrip, data.expenses]);
-
   return (
-    <>
-      <div className="app-shell no-print">
-        {/* iOS Translucent Top Navigation Bar */}
-        <header className="ios-navbar">
-          <div className="ios-navbar-inner">
-            <div className="ios-nav-brand">
-              <img
-                src="./apple-touch-icon.png?v=2"
-                alt="NSN Crest"
-                className="ios-nav-logo"
-              />
-              <div>
-                <h1 className="ios-nav-title">{navTitle}</h1>
-                {activeTrip && activeTab !== 'trips' && (
-                  <button
-                    type="button"
-                    className="ios-nav-trip-btn"
-                    onClick={() => setActiveTab('trips')}
-                    title="Switch Trip"
-                  >
-                    <span>{activeTrip.name}</span>
-                    <ChevronRight size={13} />
-                  </button>
-                )}
-              </div>
+    <div className="app-shell">
+      {/* iOS Translucent Top Navigation Bar */}
+      <header className="ios-navbar">
+        <div className="ios-navbar-inner">
+          <div className="ios-nav-brand">
+            <img
+              src="./apple-touch-icon.png?v=2"
+              alt="NSN Crest"
+              className="ios-nav-logo"
+            />
+            <div>
+              <h1 className="ios-nav-title">{navTitle}</h1>
+              {activeTrip && activeTab !== 'trips' && (
+                <button
+                  type="button"
+                  className="ios-nav-trip-btn"
+                  onClick={() => setActiveTab('trips')}
+                  title="Switch Trip"
+                >
+                  <span>{activeTrip.name}</span>
+                  <ChevronRight size={13} />
+                </button>
+              )}
             </div>
-            <button
-              type="button"
-              className="ios-nav-add-btn"
-              onClick={activeTab === 'journey' ? handleOpenAddJourney : handleOpenAddExpense}
-              aria-label={activeTab === 'journey' ? 'Add journey log' : 'Add expense'}
-            >
-              <Plus size={20} strokeWidth={2.4} />
-            </button>
           </div>
-        </header>
-
-        {/* Main Scroll Container */}
-        <main className="ios-main">
-          {activeTab === 'dashboard' && (
-            <DashboardTab
-              trip={activeTrip}
-              analytics={analytics}
-              journeyAnalytics={journeyAnalytics}
-              expenses={data.expenses}
-              categories={data.categories}
-              payers={data.payers}
-              paymentModes={data.paymentModes}
-              onAddExpense={handleOpenAddExpense}
-              onEditExpense={handleOpenEditExpense}
-              onCreateTrip={() => {
-                setEditingTrip(null);
-                setTripModalOpen(true);
-              }}
-              onEditTrip={(t) => {
-                setEditingTrip(t);
-                setTripModalOpen(true);
-              }}
-              onLoadSample={handleLoadSample}
-              onNavigate={setActiveTab}
-            />
-          )}
-
-          {activeTab === 'expenses' && (
-            <ExpensesTab
-              trip={activeTrip}
-              expenses={data.expenses}
-              categories={data.categories}
-              payers={data.payers}
-              paymentModes={data.paymentModes}
-              onAddExpense={handleOpenAddExpense}
-              onEditExpense={handleOpenEditExpense}
-            />
-          )}
-
-          {activeTab === 'journey' && (
-            <JourneyTab
-              trip={activeTrip}
-              analytics={journeyAnalytics}
-              onAddEntry={handleOpenAddJourney}
-              onEditEntry={(j) => {
-                setEditingJourney(j);
-                setJourneyModalOpen(true);
-              }}
-              onQuickSaveEntry={(payload) => handleSaveJourney(payload)}
-              onRecalculateRoadDistances={handleRecalculateRoadDistances}
-              onExportJourneyCSV={() => {
-                if (activeTrip && journeyAnalytics) {
-                  exportJourneyToCSV(activeTrip, journeyAnalytics);
-                }
-              }}
-              onExportJourneyGPX={() => {
-                if (activeTrip && journeyAnalytics) {
-                  exportJourneyToGPX(activeTrip, journeyAnalytics);
-                }
-              }}
-            />
-          )}
-
-          {activeTab === 'reports' && (
-            <ReportsTab
-              trip={activeTrip}
-              analytics={analytics}
-              settings={data.settings}
-              onExportCSV={() => {
-                if (activeTrip) {
-                  exportTripToCSV(
-                    activeTrip,
-                    data.expenses,
-                    data.categories,
-                    data.payers,
-                    data.paymentModes
-                  );
-                }
-              }}
-              onPrintPDF={() => window.print()}
-            />
-          )}
-
-          {activeTab === 'trips' && (
-            <TripsTab
-              trips={data.trips}
-              activeTripId={activeTrip?.id ?? null}
-              expenses={data.expenses}
-              onSelectTrip={handleSelectTrip}
-              onCreateTrip={() => {
-                setEditingTrip(null);
-                setTripModalOpen(true);
-              }}
-              onEditTrip={(t) => {
-                setEditingTrip(t);
-                setTripModalOpen(true);
-              }}
-            />
-          )}
-
-          {activeTab === 'settings' && (
-            <SettingsTab
-              data={data}
-              onUpdateSettings={handleUpdateSettings}
-              onSaveCategories={handleSaveCategories}
-              onSavePayers={handleSavePayers}
-              onSavePaymentModes={handleSavePaymentModes}
-              onResetDefaultMasters={handleResetDefaultMasters}
-              onExportJSON={() => exportBackupJSON(data)}
-              onImportJSON={handleImportJSON}
-              onLoadSample={handleLoadSample}
-              onClearAll={handleClearAll}
-              onOpenTrips={() => setActiveTab('trips')}
-            />
-          )}
-        </main>
-
-        {/* iOS Translucent Bottom Tab Bar */}
-        <nav className="ios-tabbar" aria-label="Primary Navigation">
           <button
             type="button"
-            className={`ios-tab-btn ${activeTab === 'dashboard' ? 'active' : ''}`}
-            onClick={() => setActiveTab('dashboard')}
+            className="ios-nav-add-btn"
+            onClick={activeTab === 'journey' ? handleOpenAddJourney : handleOpenAddExpense}
+            aria-label={activeTab === 'journey' ? 'Add journey log' : 'Add expense'}
           >
-            <Home size={22} strokeWidth={activeTab === 'dashboard' ? 2.3 : 1.8} />
-            <span>Home</span>
+            <Plus size={20} strokeWidth={2.4} />
           </button>
-          <button
-            type="button"
-            className={`ios-tab-btn ${activeTab === 'expenses' ? 'active' : ''}`}
-            onClick={() => setActiveTab('expenses')}
-          >
-            <List size={22} strokeWidth={activeTab === 'expenses' ? 2.3 : 1.8} />
-            <span>Expenses</span>
-          </button>
-          <button
-            type="button"
-            className={`ios-tab-btn ${activeTab === 'journey' ? 'active' : ''}`}
-            onClick={() => setActiveTab('journey')}
-          >
-            <Gauge size={22} strokeWidth={activeTab === 'journey' ? 2.3 : 1.8} />
-            <span>Journey</span>
-          </button>
-          <button
-            type="button"
-            className={`ios-tab-btn ${activeTab === 'reports' ? 'active' : ''}`}
-            onClick={() => setActiveTab('reports')}
-          >
-            <PieChart size={22} strokeWidth={activeTab === 'reports' ? 2.3 : 1.8} />
-            <span>Reports</span>
-          </button>
-          <button
-            type="button"
-            className={`ios-tab-btn ${activeTab === 'settings' ? 'active' : ''}`}
-            onClick={() => setActiveTab('settings')}
-          >
-            <Settings size={22} strokeWidth={activeTab === 'settings' ? 2.3 : 1.8} />
-            <span>Masters</span>
-          </button>
-        </nav>
+        </div>
+      </header>
 
-        {/* Modals */}
-        {expenseModalOpen && activeTrip && (
-          <ExpenseModal
-            tripId={activeTrip.id}
-            expense={editingExpense}
+      {/* Main Scroll Container */}
+      <main className="ios-main">
+        {activeTab === 'dashboard' && (
+          <DashboardTab
+            trip={activeTrip}
+            analytics={analytics}
+            journeyAnalytics={journeyAnalytics}
+            expenses={data.expenses}
+            categories={data.categories}
+            payers={data.payers}
+            paymentModes={data.paymentModes}
+            onAddExpense={handleOpenAddExpense}
+            onEditExpense={handleOpenEditExpense}
+            onCreateTrip={() => {
+              setEditingTrip(null);
+              setTripModalOpen(true);
+            }}
+            onEditTrip={(t) => {
+              setEditingTrip(t);
+              setTripModalOpen(true);
+            }}
+            onUpdateTripKit={handleUpdateTripKit}
+            onLoadSample={handleLoadSample}
+            onNavigate={setActiveTab}
+          />
+        )}
+
+        {activeTab === 'expenses' && (
+          <ExpensesTab
+            trip={activeTrip}
+            expenses={data.expenses}
+            categories={data.categories}
+            payers={data.payers}
+            paymentModes={data.paymentModes}
+            onAddExpense={handleOpenAddExpense}
+            onEditExpense={handleOpenEditExpense}
+          />
+        )}
+
+        {activeTab === 'journey' && (
+          <JourneyTab
+            trip={activeTrip}
+            analytics={journeyAnalytics}
+            homeLocation={data.settings.homeLocation}
+            onSaveHomeLocation={(place) => handleUpdateSettings({ homeLocation: place })}
+            onUpdateTripDestination={handleUpdateTripDestination}
+            onAddEntry={handleOpenAddJourney}
+            onEditEntry={(j) => {
+              setEditingJourney(j);
+              setJourneyModalOpen(true);
+            }}
+            onQuickSaveEntry={(payload) => handleSaveJourney(payload)}
+            onRecalculateRoadDistances={handleRecalculateRoadDistances}
+            onExportJourneyCSV={() => {
+              if (activeTrip && journeyAnalytics) {
+                exportJourneyToCSV(activeTrip, journeyAnalytics);
+              }
+            }}
+            onExportJourneyGPX={() => {
+              if (activeTrip && journeyAnalytics) {
+                exportJourneyToGPX(activeTrip, journeyAnalytics);
+              }
+            }}
+          />
+        )}
+
+        {activeTab === 'reports' && (
+          <ReportsTab
+            trip={activeTrip}
+            trips={data.trips}
+            allExpenses={data.expenses}
+            allJourneyEntries={data.journeyEntries}
+            journeyAnalytics={journeyAnalytics}
             categories={data.categories}
             payers={data.payers}
             paymentModes={data.paymentModes}
             settings={data.settings}
-            recentPlaces={analytics?.recentPlaces || []}
-            onClose={() => {
-              setExpenseModalOpen(false);
-              setEditingExpense(null);
+            onExportCSV={(filteredList) => {
+              if (activeTrip) {
+                exportTripToCSV(
+                  activeTrip,
+                  filteredList,
+                  data.categories,
+                  data.payers,
+                  data.paymentModes
+                );
+              }
             }}
-            onSave={handleSaveExpense}
-            onDelete={handleDeleteExpense}
           />
         )}
 
-        {journeyModalOpen && activeTrip && (
-          <JourneyModal
-            tripId={activeTrip.id}
-            entry={editingJourney}
-            prevEntry={prevJourneyForModal}
-            firstOdoKm={journeyAnalytics?.startOdometerKm ?? activeTrip.startOdometer ?? null}
-            lastFuelPrice={journeyAnalytics?.latestFuelPrice ?? null}
-            onClose={() => {
-              setJourneyModalOpen(false);
-              setEditingJourney(null);
-            }}
-            onSave={handleSaveJourney}
-            onDelete={handleDeleteJourney}
-          />
-        )}
-
-        {tripModalOpen && (
-          <TripModal
-            trip={editingTrip}
-            onClose={() => {
-              setTripModalOpen(false);
+        {activeTab === 'trips' && (
+          <TripsTab
+            trips={data.trips}
+            activeTripId={activeTrip?.id ?? null}
+            expenses={data.expenses}
+            onSelectTrip={handleSelectTrip}
+            onCreateTrip={() => {
               setEditingTrip(null);
+              setTripModalOpen(true);
             }}
-            onSave={handleSaveTrip}
-            onDelete={handleDeleteTrip}
+            onEditTrip={(t) => {
+              setEditingTrip(t);
+              setTripModalOpen(true);
+            }}
+            onShareTripJSON={(t) => {
+              void exportSingleTripJSON(t, data);
+            }}
           />
         )}
-      </div>
 
-      {/* Print-Only Statement View for Native iOS Save-as-PDF */}
-      {activeTrip && analytics && (
-        <div className="print-only-report">
-          <div className="print-header">
-            <div className="print-brand-row">
-              <img src="./nsn-crest.png" alt="NSN Coat of Arms" className="print-logo" />
-              <div>
-                <h1>NSN Trip Ledger · {activeTrip.name}</h1>
-            <p>
-              {TRIP_TYPE_META[activeTrip.type].label} · {formatShortDate(activeTrip.startDate)}
-              {activeTrip.endDate ? ` to ${formatShortDate(activeTrip.endDate)}` : ''}
-              {activeTrip.vehicle ? ` · Vehicle: ${activeTrip.vehicle}` : ''}
-              {analytics.totalKm !== null ? ` · Distance: ${analytics.totalKm} km` : ''}
-            </p>
-              </div>
-            </div>
-          </div>
+        {activeTab === 'settings' && (
+          <SettingsTab
+            data={data}
+            onUpdateSettings={handleUpdateSettings}
+            onSaveCategories={handleSaveCategories}
+            onSavePayers={handleSavePayers}
+            onSavePaymentModes={handleSavePaymentModes}
+            onSaveVehicles={handleSaveVehicles}
+            onResetDefaultMasters={handleResetDefaultMasters}
+            onExportJSON={() => exportBackupJSON(data)}
+            onImportJSON={handleImportJSON}
+            onMergeJSON={handleMergeJSON}
+            onLoadSample={handleLoadSample}
+            onClearAll={handleClearAll}
+            onOpenTrips={() => setActiveTab('trips')}
+          />
+        )}
+      </main>
 
-          <div className="print-kpis">
-            <div>
-              <span>Total Spent</span>
-              <strong>{formatINR(analytics.totalSpent)}</strong>
-            </div>
-            <div>
-              <span>Budget</span>
-              <strong>{activeTrip.budget > 0 ? formatINR(activeTrip.budget) : '—'}</strong>
-            </div>
-            <div>
-              <span>Daily Average</span>
-              <strong>{formatINR(analytics.dailyAverage)}</strong>
-            </div>
-            <div>
-              <span>Cost / km</span>
-              <strong>
-                {analytics.costPerKm !== null ? formatINR(analytics.costPerKm, true) : '—'}
-              </strong>
-            </div>
-          </div>
+      {/* iOS Translucent Bottom Tab Bar */}
+      <nav className="ios-tabbar" aria-label="Primary Navigation">
+        <button
+          type="button"
+          className={`ios-tab-btn ${activeTab === 'dashboard' ? 'active' : ''}`}
+          onClick={() => setActiveTab('dashboard')}
+        >
+          <Home size={22} strokeWidth={activeTab === 'dashboard' ? 2.3 : 1.8} />
+          <span>Home</span>
+        </button>
+        <button
+          type="button"
+          className={`ios-tab-btn ${activeTab === 'expenses' ? 'active' : ''}`}
+          onClick={() => setActiveTab('expenses')}
+        >
+          <List size={22} strokeWidth={activeTab === 'expenses' ? 2.3 : 1.8} />
+          <span>Expenses</span>
+        </button>
+        <button
+          type="button"
+          className={`ios-tab-btn ${activeTab === 'journey' ? 'active' : ''}`}
+          onClick={() => setActiveTab('journey')}
+        >
+          <Gauge size={22} strokeWidth={activeTab === 'journey' ? 2.3 : 1.8} />
+          <span>Journey</span>
+        </button>
+        <button
+          type="button"
+          className={`ios-tab-btn ${activeTab === 'reports' ? 'active' : ''}`}
+          onClick={() => setActiveTab('reports')}
+        >
+          <PieChart size={22} strokeWidth={activeTab === 'reports' ? 2.3 : 1.8} />
+          <span>Reports</span>
+        </button>
+        <button
+          type="button"
+          className={`ios-tab-btn ${activeTab === 'settings' ? 'active' : ''}`}
+          onClick={() => setActiveTab('settings')}
+        >
+          <Settings size={22} strokeWidth={activeTab === 'settings' ? 2.3 : 1.8} />
+          <span>Masters</span>
+        </button>
+      </nav>
 
-          <h3>Who Spent Summary</h3>
-          <table className="print-table">
-            <thead>
-              <tr>
-                <th>Person</th>
-                <th>Transactions</th>
-                <th>Share %</th>
-                <th className="num">Total (INR)</th>
-              </tr>
-            </thead>
-            <tbody>
-              {analytics.byPayer.map((p) => (
-                <tr key={p.id}>
-                  <td>{p.name}</td>
-                  <td>{p.count}</td>
-                  <td>{p.pct.toFixed(1)}%</td>
-                  <td className="num">{formatINR(p.total, true)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-
-          <h3>Category Summary</h3>
-          <table className="print-table">
-            <thead>
-              <tr>
-                <th>Category</th>
-                <th>Count</th>
-                <th>Share %</th>
-                <th className="num">Total (INR)</th>
-              </tr>
-            </thead>
-            <tbody>
-              {analytics.byCategory.map((c) => (
-                <tr key={c.id}>
-                  <td>{c.name}</td>
-                  <td>{c.count}</td>
-                  <td>{c.pct.toFixed(1)}%</td>
-                  <td className="num">{formatINR(c.total, true)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-
-          {journeyAnalytics && journeyAnalytics.entryCount > 0 && (
-            <>
-              <h3>Journey, Odometer &amp; Fuel Cost Summary</h3>
-              <table className="print-table">
-                <thead>
-                  <tr>
-                    <th>Total Distance</th>
-                    <th>Mileage (km/L)</th>
-                    <th>Avg Speed &amp; Time</th>
-                    <th>Petrol Rate</th>
-                    <th className="num">Fuel Cost / km</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr>
-                    <td>
-                      {journeyAnalytics.totalDistanceKm} km
-                      {journeyAnalytics.startOdometerKm !== null &&
-                      journeyAnalytics.latestOdometerKm !== null
-                        ? ` (${journeyAnalytics.startOdometerKm} → ${journeyAnalytics.latestOdometerKm})`
-                        : ''}
-                    </td>
-                    <td>
-                      {journeyAnalytics.currentKmpl !== null
-                        ? `${journeyAnalytics.currentKmpl} km/L (${journeyAnalytics.currentL100} L/100km)`
-                        : '—'}
-                    </td>
-                    <td>
-                      {journeyAnalytics.overallAvgSpeedKmh !== null
-                        ? `${journeyAnalytics.overallAvgSpeedKmh} km/h`
-                        : '—'}{' '}
-                      · {formatDuration(journeyAnalytics.totalDrivingMin)}
-                    </td>
-                    <td>
-                      {journeyAnalytics.latestFuelPrice !== null
-                        ? `${formatINR(journeyAnalytics.latestFuelPrice, true)}/L`
-                        : '—'}
-                    </td>
-                    <td className="num">
-                      {journeyAnalytics.runningFuelCostPerKm !== null
-                        ? `${formatINR(journeyAnalytics.runningFuelCostPerKm, true)}/km`
-                        : '—'}
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-
-              <table className="print-table">
-                <thead>
-                  <tr>
-                    <th># &amp; Checkpoint</th>
-                    <th>Time</th>
-                    <th>Odometer</th>
-                    <th>Leg km / Speed</th>
-                    <th>L/100km → km/L</th>
-                    <th className="num">Fuel ₹/km</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {journeyAnalytics.legs.map((leg) => (
-                    <tr key={leg.entry.id}>
-                      <td>
-                        #{leg.index + 1} {leg.entry.label}
-                      </td>
-                      <td>
-                        {leg.entry.date} {formatDisplayTime(leg.entry.time)}
-                      </td>
-                      <td>{leg.entry.odometerKm ?? '—'}</td>
-                      <td>
-                        {leg.index === 0
-                          ? 'Start'
-                          : `+${leg.legDistanceKm} km${
-                              leg.legAvgSpeedKmh ? ` · ${leg.legAvgSpeedKmh} km/h` : ''
-                            }`}
-                      </td>
-                      <td>
-                        {leg.effectiveKmpl !== null
-                          ? `${leg.effectiveL100} → ${leg.effectiveKmpl}`
-                          : '—'}
-                      </td>
-                      <td className="num">
-                        {leg.runningFuelCostPerKm !== null
-                          ? formatINR(leg.runningFuelCostPerKm, true)
-                          : '—'}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </>
-          )}
-
-          <h3>Itemized Expense Ledger</h3>
-          <table className="print-table">
-            <thead>
-              <tr>
-                <th>Date / Time</th>
-                <th>Description & Place</th>
-                <th>Category</th>
-                <th>Who</th>
-                <th>Mode</th>
-                <th className="num">Amount</th>
-              </tr>
-            </thead>
-            <tbody>
-              {printExpenses.map((e) => (
-                <tr key={e.id}>
-                  <td>
-                    {e.date} {e.time ? formatDisplayTime(e.time) : ''}
-                  </td>
-                  <td>
-                    {e.title}
-                    {e.place ? ` (${e.place})` : ''}
-                  </td>
-                  <td>{catMap.get(e.categoryId)?.name || 'Other'}</td>
-                  <td>{payerMap.get(e.payerId)?.name || 'Other'}</td>
-                  <td>{pmMap.get(e.paymentModeId)?.name || 'Other'}</td>
-                  <td className="num">{formatINR(e.amount, true)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+      {/* Modals */}
+      {expenseModalOpen && activeTrip && (
+        <ExpenseModal
+          tripId={activeTrip.id}
+          expense={editingExpense}
+          categories={data.categories}
+          payers={data.payers}
+          paymentModes={data.paymentModes}
+          settings={data.settings}
+          recentPlaces={analytics?.recentPlaces || []}
+          onClose={() => {
+            setExpenseModalOpen(false);
+            setEditingExpense(null);
+          }}
+          onSave={handleSaveExpense}
+          onDelete={handleDeleteExpense}
+        />
       )}
-    </>
+
+      {journeyModalOpen && activeTrip && (
+        <JourneyModal
+          tripId={activeTrip.id}
+          entry={editingJourney}
+          prevEntry={prevJourneyForModal}
+          firstOdoKm={journeyAnalytics?.startOdometerKm ?? activeTrip.startOdometer ?? null}
+          lastFuelPrice={journeyAnalytics?.latestFuelPrice ?? null}
+          payers={data.payers}
+          paymentModes={data.paymentModes}
+          onClose={() => {
+            setJourneyModalOpen(false);
+            setEditingJourney(null);
+          }}
+          onSave={handleSaveJourney}
+          onDelete={handleDeleteJourney}
+        />
+      )}
+
+      {tripModalOpen && (
+        <TripModal
+          trip={editingTrip}
+          vehicles={data.vehicles}
+          onClose={() => {
+            setTripModalOpen(false);
+            setEditingTrip(null);
+          }}
+          onSave={handleSaveTrip}
+          onDelete={handleDeleteTrip}
+        />
+      )}
+    </div>
   );
 }

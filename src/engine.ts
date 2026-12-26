@@ -4,20 +4,31 @@ import {
   DEFAULT_PAYERS,
   DEFAULT_PAYMENT_MODES,
   DEFAULT_SETTINGS,
+  DEFAULT_VEHICLES,
 } from './defaults';
 import type {
   AppData,
+  BudgetBurnRate,
   CategoryBreakdown,
   CategoryItem,
+  CategoryPayerMatrix,
+  CrossTripRow,
   DayBreakdown,
   Expense,
+  JourneyAnalytics,
+  JourneyEntry,
   PayerBreakdown,
   PayerItem,
   PaymentModeBreakdown,
   PaymentModeItem,
+  PlaceBreakdown,
+  ReportFilter,
+  SavedPlace,
   SettlementTransfer,
   Trip,
   TripAnalytics,
+  VehicleItem,
+  VehicleLifetimeStats,
 } from './types';
 
 export const STORAGE_KEY = 'nsn_trip_ledger_data_v1';
@@ -137,6 +148,10 @@ export function normalizeAppData(raw: Partial<AppData>): AppData {
     Array.isArray(raw.paymentModes) && raw.paymentModes.length > 0
       ? raw.paymentModes
       : DEFAULT_PAYMENT_MODES.map((m) => ({ ...m }));
+  const vehicles =
+    Array.isArray(raw.vehicles) && raw.vehicles.length > 0
+      ? raw.vehicles
+      : DEFAULT_VEHICLES.map((v) => ({ ...v }));
 
   let activeTripId = raw.activeTripId ?? null;
   if (activeTripId && !trips.some((t) => t.id === activeTripId)) {
@@ -146,7 +161,7 @@ export function normalizeAppData(raw: Partial<AppData>): AppData {
   }
 
   return {
-    version: 1,
+    version: 2,
     activeTripId,
     trips,
     expenses,
@@ -154,6 +169,7 @@ export function normalizeAppData(raw: Partial<AppData>): AppData {
     categories,
     payers,
     paymentModes,
+    vehicles,
     settings: {
       ...DEFAULT_SETTINGS,
       ...(raw.settings || {}),
@@ -169,6 +185,21 @@ export function saveAppData(data: AppData): void {
   }
 }
 
+export function filterExpensesForReport(
+  trip: Trip,
+  allExpenses: Expense[],
+  filter: ReportFilter
+): Expense[] {
+  return allExpenses.filter((e) => {
+    if (e.tripId !== trip.id) return false;
+    if (filter.dateFrom && e.date && e.date < filter.dateFrom) return false;
+    if (filter.dateTo && e.date && e.date > filter.dateTo) return false;
+    if (filter.payerId !== 'all' && e.payerId !== filter.payerId) return false;
+    if (filter.categoryId !== 'all' && e.categoryId !== filter.categoryId) return false;
+    return true;
+  });
+}
+
 export function computeTripAnalytics(
   trip: Trip,
   allExpenses: Expense[],
@@ -180,7 +211,6 @@ export function computeTripAnalytics(
   const totalSpent = tripExpenses.reduce((sum, e) => sum + e.amount, 0);
   const expenseCount = tripExpenses.length;
 
-  // Distinct days with expenses, or calendar duration if start/end present
   const daySet = new Set(tripExpenses.map((e) => e.date).filter(Boolean));
   let daysCount = daySet.size;
   if (daysCount === 0 && trip.startDate) {
@@ -209,7 +239,6 @@ export function computeTripAnalytics(
     costPerKm = totalKm > 0 ? totalSpent / totalKm : null;
   }
 
-  // Category Breakdown
   const catMap = new Map<string, CategoryItem>(categories.map((c) => [c.id, c]));
   const catTotals = new Map<string, { total: number; count: number }>();
   for (const e of tripExpenses) {
@@ -231,7 +260,6 @@ export function computeTripAnalytics(
     })
     .sort((a, b) => b.total - a.total);
 
-  // Payer Breakdown (always include active payers + any historical payer used in trip)
   const payerMap = new Map<string, PayerItem>(payers.map((p) => [p.id, p]));
   const payerTotals = new Map<string, { total: number; count: number }>();
   for (const p of payers) {
@@ -261,7 +289,6 @@ export function computeTripAnalytics(
     })
     .sort((a, b) => b.total - a.total);
 
-  // Greedy settlement calculation
   const settlements: SettlementTransfer[] = [];
   if (totalSpent > 0 && byPayer.length >= 2) {
     const debtors = byPayer
@@ -293,7 +320,6 @@ export function computeTripAnalytics(
     }
   }
 
-  // Payment Mode Breakdown
   const pmMap = new Map<string, PaymentModeItem>(paymentModes.map((m) => [m.id, m]));
   const pmTotals = new Map<string, { total: number; count: number }>();
   for (const e of tripExpenses) {
@@ -314,7 +340,6 @@ export function computeTripAnalytics(
     })
     .sort((a, b) => b.total - a.total);
 
-  // Day-by-Day Breakdown
   const dayTotals = new Map<string, { total: number; count: number }>();
   for (const e of tripExpenses) {
     const key = e.date || 'Unscheduled';
@@ -331,7 +356,6 @@ export function computeTripAnalytics(
       count: agg.count,
     }));
 
-  // Recent Places (unique, most recent first)
   const seenPlaces = new Set<string>();
   const recentPlaces: string[] = [];
   const sortedByUpdated = [...tripExpenses].sort((a, b) =>
@@ -363,6 +387,327 @@ export function computeTripAnalytics(
     byDay,
     recentPlaces,
   };
+}
+
+export function computePlaceBreakdown(expenses: Expense[]): PlaceBreakdown[] {
+  const total = expenses.reduce((s, e) => s + e.amount, 0);
+  const map = new Map<string, { display: string; total: number; count: number }>();
+  for (const e of expenses) {
+    const raw = (e.place || '').trim() || 'Unspecified Place';
+    const key = raw.toLowerCase();
+    const prev = map.get(key) || { display: raw, total: 0, count: 0 };
+    map.set(key, { display: prev.display, total: prev.total + e.amount, count: prev.count + 1 });
+  }
+  return Array.from(map.values())
+    .map((v) => ({
+      place: v.display,
+      total: v.total,
+      count: v.count,
+      pct: total > 0 ? (v.total / total) * 100 : 0,
+    }))
+    .sort((a, b) => b.total - a.total);
+}
+
+export function computeCategoryPayerMatrix(
+  expenses: Expense[],
+  categories: CategoryItem[],
+  payers: PayerItem[]
+): CategoryPayerMatrix {
+  const catMap = new Map(categories.map((c) => [c.id, c]));
+  const payerMap = new Map(payers.map((p) => [p.id, p]));
+
+  const usedCatIds = new Set<string>();
+  const usedPayerIds = new Set<string>(payers.map((p) => p.id));
+  const cells: Record<string, Record<string, number>> = {};
+  const rowTotals: Record<string, number> = {};
+  const colTotals: Record<string, number> = {};
+  let grandTotal = 0;
+
+  for (const e of expenses) {
+    usedCatIds.add(e.categoryId);
+    usedPayerIds.add(e.payerId);
+    if (!cells[e.categoryId]) cells[e.categoryId] = {};
+    cells[e.categoryId][e.payerId] = (cells[e.categoryId][e.payerId] || 0) + e.amount;
+    rowTotals[e.categoryId] = (rowTotals[e.categoryId] || 0) + e.amount;
+    colTotals[e.payerId] = (colTotals[e.payerId] || 0) + e.amount;
+    grandTotal += e.amount;
+  }
+
+  const catList = Array.from(usedCatIds)
+    .map((id) => ({
+      id,
+      name: catMap.get(id)?.name || 'Other',
+      icon: catMap.get(id)?.icon || '📦',
+    }))
+    .sort((a, b) => (rowTotals[b.id] || 0) - (rowTotals[a.id] || 0));
+
+  const payerList = Array.from(usedPayerIds).map((id) => ({
+    id,
+    name: payerMap.get(id)?.name || 'Other',
+  }));
+
+  return {
+    categories: catList,
+    payers: payerList,
+    cells,
+    rowTotals,
+    colTotals,
+    grandTotal,
+  };
+}
+
+export function computeBudgetBurnRate(
+  trip: Trip,
+  totalSpent: number,
+  activeDaysCount: number
+): BudgetBurnRate | null {
+  if (!trip.budget || trip.budget <= 0) return null;
+
+  const parseDay = (d?: string): number | null => {
+    if (!d) return null;
+    const ms = new Date(`${d}T00:00:00`).getTime();
+    return Number.isNaN(ms) ? null : ms;
+  };
+
+  const startMs = parseDay(trip.startDate);
+  const endMs = parseDay(trip.endDate);
+  const todayMs = parseDay(getNowDateStr());
+
+  let plannedDays = Math.max(1, activeDaysCount);
+  if (startMs !== null && endMs !== null && endMs >= startMs) {
+    plannedDays = Math.max(1, Math.round((endMs - startMs) / 86400000) + 1);
+  }
+
+  let elapsedDays = Math.max(1, activeDaysCount);
+  if (trip.status === 'completed') {
+    elapsedDays = plannedDays;
+  } else if (startMs !== null && todayMs !== null && todayMs >= startMs) {
+    const calElapsed = Math.round((todayMs - startMs) / 86400000) + 1;
+    elapsedDays = Math.min(plannedDays, Math.max(activeDaysCount, calElapsed));
+  }
+
+  const plannedDaily = trip.budget / plannedDays;
+  const actualDaily = totalSpent / Math.max(1, elapsedDays);
+  const projectedTotal =
+    trip.status === 'completed' ? totalSpent : actualDaily * plannedDays;
+  const projectedVariance = trip.budget - projectedTotal;
+
+  return {
+    budget: trip.budget,
+    spent: totalSpent,
+    plannedDays,
+    elapsedDays,
+    plannedDaily,
+    actualDaily,
+    projectedTotal,
+    projectedVariance,
+  };
+}
+
+export function computeCrossTripComparison(
+  trips: Trip[],
+  allExpenses: Expense[],
+  allJourneyEntries: JourneyEntry[]
+): CrossTripRow[] {
+  return trips.map((t) => {
+    const exps = allExpenses.filter((e) => e.tripId === t.id);
+    const totalSpent = exps.reduce((s, e) => s + e.amount, 0);
+    const days = Math.max(1, new Set(exps.map((e) => e.date).filter(Boolean)).size);
+    const dailyAvg = totalSpent / days;
+
+    const jList = allJourneyEntries
+      .filter((j) => j.tripId === t.id)
+      .sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`));
+
+    const odos = jList
+      .map((j) => j.odometerKm)
+      .filter((v): v is number => typeof v === 'number' && v > 0);
+    let totalKm = 0;
+    if (odos.length >= 2) {
+      totalKm = Math.round((Math.max(...odos) - Math.min(...odos)) * 10) / 10;
+    } else if (
+      typeof t.startOdometer === 'number' &&
+      typeof t.endOdometer === 'number' &&
+      t.endOdometer > t.startOdometer
+    ) {
+      totalKm = Math.round((t.endOdometer - t.startOdometer) * 10) / 10;
+    } else {
+      totalKm =
+        Math.round(
+          jList.reduce((s, j) => s + (j.distanceKm || j.gpsDistanceKm || 0), 0) * 10
+        ) / 10;
+    }
+
+    let avgKmpl: number | null = null;
+    let latestPrice: number | null = null;
+    for (const j of jList) {
+      if (typeof j.consumptionL100 === 'number' && j.consumptionL100 > 0) {
+        avgKmpl = Math.round((100 / j.consumptionL100) * 100) / 100;
+      } else if (typeof j.mileageKmpl === 'number' && j.mileageKmpl > 0) {
+        avgKmpl = Math.round(j.mileageKmpl * 100) / 100;
+      }
+      if (typeof j.fuelPricePerLitre === 'number' && j.fuelPricePerLitre > 0) {
+        latestPrice = j.fuelPricePerLitre;
+      }
+    }
+
+    const fuelCostPerKm =
+      avgKmpl && latestPrice ? Math.round((latestPrice / avgKmpl) * 100) / 100 : null;
+    const allInCostPerKm =
+      totalKm > 0 && totalSpent > 0 ? Math.round((totalSpent / totalKm) * 100) / 100 : null;
+
+    return {
+      tripId: t.id,
+      name: t.name,
+      type: t.type,
+      status: t.status,
+      startDate: t.startDate,
+      totalSpent,
+      dailyAvg,
+      totalKm,
+      avgKmpl,
+      fuelCostPerKm,
+      allInCostPerKm,
+    };
+  });
+}
+
+export function computeVehicleLifetimeStats(
+  vehicles: VehicleItem[],
+  trips: Trip[],
+  allJourneyEntries: JourneyEntry[]
+): Map<string, VehicleLifetimeStats> {
+  const map = new Map<string, VehicleLifetimeStats>();
+
+  for (const v of vehicles) {
+    const matchedTrips = trips.filter(
+      (t) =>
+        t.vehicleId === v.id ||
+        (!t.vehicleId && t.vehicle && t.vehicle.toLowerCase() === v.name.toLowerCase())
+    );
+    let totalKm = 0;
+    let totalLitres = 0;
+    let totalFuelCost = 0;
+
+    for (const t of matchedTrips) {
+      const jList = allJourneyEntries
+        .filter((j) => j.tripId === t.id)
+        .sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`));
+      const odos = jList
+        .map((j) => j.odometerKm)
+        .filter((n): n is number => typeof n === 'number' && n > 0);
+      let tripKm = 0;
+      if (odos.length >= 2) {
+        tripKm = Math.max(...odos) - Math.min(...odos);
+      } else if (
+        typeof t.startOdometer === 'number' &&
+        typeof t.endOdometer === 'number' &&
+        t.endOdometer > t.startOdometer
+      ) {
+        tripKm = t.endOdometer - t.startOdometer;
+      }
+      totalKm += tripKm;
+
+      let latestL100: number | null = null;
+      let latestPrice: number | null = v.defaultFuelPrice ?? null;
+      for (const j of jList) {
+        if (typeof j.consumptionL100 === 'number' && j.consumptionL100 > 0) {
+          latestL100 = j.consumptionL100;
+        } else if (typeof j.mileageKmpl === 'number' && j.mileageKmpl > 0) {
+          latestL100 = 100 / j.mileageKmpl;
+        }
+        if (typeof j.fuelPricePerLitre === 'number' && j.fuelPricePerLitre > 0) {
+          latestPrice = j.fuelPricePerLitre;
+        }
+      }
+      if (tripKm > 0 && latestL100) {
+        const l = (tripKm * latestL100) / 100;
+        totalLitres += l;
+        if (latestPrice) totalFuelCost += l * latestPrice;
+      }
+    }
+
+    map.set(v.id, {
+      vehicleId: v.id,
+      tripCount: matchedTrips.length,
+      totalKm: Math.round(totalKm * 10) / 10,
+      avgKmpl:
+        totalKm > 0 && totalLitres > 0
+          ? Math.round((totalKm / totalLitres) * 100) / 100
+          : null,
+      avgFuelCostPerKm:
+        totalKm > 0 && totalFuelCost > 0
+          ? Math.round((totalFuelCost / totalKm) * 100) / 100
+          : null,
+    });
+  }
+
+  return map;
+}
+
+export function buildWhatsAppTripSummary(
+  trip: Trip,
+  analytics: TripAnalytics,
+  journeyAnalytics: JourneyAnalytics | null,
+  filterLabel?: string
+): string {
+  const lines: string[] = [];
+  lines.push(`*NSN Trip Ledger — ${trip.name}*`);
+  lines.push(
+    `Dates: ${formatShortDate(trip.startDate)}${
+      trip.endDate ? ` to ${formatShortDate(trip.endDate)}` : ' (Ongoing)'
+    }${trip.vehicle ? ` · ${trip.vehicle}` : ''}`
+  );
+  if (filterLabel) lines.push(`Filter: ${filterLabel}`);
+  lines.push('');
+  lines.push(`*Total Spent:* ${formatINR(analytics.totalSpent)} (${analytics.expenseCount} items)`);
+  if (trip.budget > 0) {
+    lines.push(
+      `*Budget:* ${formatINR(trip.budget)} (${
+        analytics.budgetRemaining >= 0
+          ? `${formatINR(analytics.budgetRemaining)} left`
+          : `${formatINR(Math.abs(analytics.budgetRemaining))} over`
+      })`
+    );
+  }
+  lines.push(`*Daily Avg:* ${formatINR(analytics.dailyAverage)}`);
+
+  if (journeyAnalytics && journeyAnalytics.totalDistanceKm > 0) {
+    lines.push('');
+    lines.push('*Drive & Mileage:*');
+    lines.push(`• Distance: ${journeyAnalytics.totalDistanceKm} km`);
+    if (journeyAnalytics.currentKmpl !== null) {
+      lines.push(
+        `• Mileage: ${journeyAnalytics.currentKmpl} km/L (${journeyAnalytics.currentL100} L/100km)`
+      );
+    }
+    if (journeyAnalytics.runningFuelCostPerKm !== null) {
+      lines.push(`• Fuel Cost/km: ${formatINR(journeyAnalytics.runningFuelCostPerKm, true)}/km`);
+    }
+    if (journeyAnalytics.overallAvgSpeedKmh !== null) {
+      lines.push(`• Moving Avg Speed: ${journeyAnalytics.overallAvgSpeedKmh} km/h`);
+    }
+  }
+
+  if (analytics.byPayer.length > 0) {
+    lines.push('');
+    lines.push('*Who Spent:*');
+    for (const p of analytics.byPayer) {
+      if (p.total > 0) {
+        lines.push(`• ${p.name}: ${formatINR(p.total)} (${p.pct.toFixed(0)}%)`);
+      }
+    }
+  }
+
+  if (analytics.byCategory.length > 0) {
+    lines.push('');
+    lines.push('*Top Categories:*');
+    for (const c of analytics.byCategory.slice(0, 6)) {
+      lines.push(`• ${c.icon} ${c.name}: ${formatINR(c.total)} (${c.pct.toFixed(0)}%)`);
+    }
+  }
+
+  return lines.join('\n');
 }
 
 export async function detectCurrentPlace(): Promise<{
@@ -487,7 +832,6 @@ export function exportTripToCSV(
     .map((row) => row.map(escapeCsvCell).join(','))
     .join('\r\n');
 
-  // UTF-8 BOM ensures Excel & Apple Numbers display Indian Rupee & Unicode cleanly
   const blob = new Blob(['\uFEFF' + csvBody], { type: 'text/csv;charset=utf-8;' });
   const safeName = trip.name.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 40) || 'Trip';
   triggerBlobDownload(blob, `${safeName}_Expenses.csv`);
@@ -501,6 +845,50 @@ export function exportBackupJSON(data: AppData): void {
   triggerBlobDownload(blob, `NSN_Trip_Ledger_Backup_${stamp}.json`);
 }
 
+/**
+ * Exports a single trip package (trip + its expenses + its journey logs + masters)
+ * for Two-Phone Sync (Me <-> Wife) via AirDrop or WhatsApp.
+ */
+export async function exportSingleTripJSON(trip: Trip, data: AppData): Promise<void> {
+  const payload: Partial<AppData> & { exportKind: 'single_trip' } = {
+    exportKind: 'single_trip',
+    version: 2,
+    activeTripId: trip.id,
+    trips: [trip],
+    expenses: data.expenses.filter((e) => e.tripId === trip.id),
+    journeyEntries: data.journeyEntries.filter((j) => j.tripId === trip.id),
+    categories: data.categories,
+    payers: data.payers,
+    paymentModes: data.paymentModes,
+    vehicles: data.vehicles,
+  };
+  const jsonStr = JSON.stringify(payload, null, 2);
+  const safeName = trip.name.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 32) || 'Trip';
+  const filename = `NSN_Trip_${safeName}_${getNowDateStr()}.json`;
+  const blob = new Blob([jsonStr], { type: 'application/json;charset=utf-8;' });
+
+  // Prefer native iOS Share Sheet so user can AirDrop or WhatsApp straight to spouse's iPhone
+  if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+    try {
+      const file = new File([blob], filename, { type: 'application/json' });
+      const canShare =
+        typeof navigator.canShare === 'function' ? navigator.canShare({ files: [file] }) : false;
+      if (canShare) {
+        await navigator.share({
+          title: `NSN Trip Sync · ${trip.name}`,
+          text: `Trip sync file for ${trip.name}. Import via Masters -> Merge Trip / Backup (JSON).`,
+          files: [file],
+        });
+        return;
+      }
+    } catch {
+      // User cancelled share or unsupported — fall back to file download
+    }
+  }
+
+  triggerBlobDownload(blob, filename);
+}
+
 export function parseBackupJSON(text: string): AppData {
   const parsed = JSON.parse(text) as Partial<AppData>;
   if (!parsed || typeof parsed !== 'object') {
@@ -510,6 +898,146 @@ export function parseBackupJSON(text: string): AppData {
     throw new Error('Backup file is missing trips or expenses arrays.');
   }
   return normalizeAppData(parsed);
+}
+
+/**
+ * Two-Phone Non-Destructive Merge:
+ * Merges incoming trips, expenses, journey logs, and masters into currentData
+ * without overwriting or deleting existing records. Deduplicates by ID and signature.
+ */
+export function mergeTripOrBackupJSON(
+  current: AppData,
+  text: string
+): { mergedData: AppData; summary: string } {
+  const incoming = parseBackupJSON(text);
+
+  const mergeById = <T extends { id: string }>(base: T[], add: T[]): { list: T[]; added: number } => {
+    const seen = new Set(base.map((i) => i.id));
+    const next = [...base];
+    let added = 0;
+    for (const item of add) {
+      if (!seen.has(item.id)) {
+        seen.add(item.id);
+        next.push(item);
+        added += 1;
+      }
+    }
+    return { list: next, added };
+  };
+
+  // Trips: also match by exact name + startDate so two phones creating the same trip merge cleanly
+  const tripIdRemap = new Map<string, string>();
+  const mergedTrips = [...current.trips];
+  let tripsAdded = 0;
+  for (const incTrip of incoming.trips) {
+    const byId = current.trips.find((t) => t.id === incTrip.id);
+    if (byId) {
+      tripIdRemap.set(incTrip.id, byId.id);
+      continue;
+    }
+    const byNameDate = current.trips.find(
+      (t) =>
+        t.name.trim().toLowerCase() === incTrip.name.trim().toLowerCase() &&
+        t.startDate === incTrip.startDate
+    );
+    if (byNameDate) {
+      tripIdRemap.set(incTrip.id, byNameDate.id);
+      continue;
+    }
+    mergedTrips.push(incTrip);
+    tripIdRemap.set(incTrip.id, incTrip.id);
+    tripsAdded += 1;
+  }
+
+  // Expenses: dedupe by ID or (tripId + date + time + amount + title)
+  const expIdSet = new Set(current.expenses.map((e) => e.id));
+  const expSigSet = new Set(
+    current.expenses.map(
+      (e) => `${e.tripId}|${e.date}|${e.time}|${e.amount.toFixed(2)}|${e.title.trim().toLowerCase()}`
+    )
+  );
+  const mergedExpenses = [...current.expenses];
+  let expensesAdded = 0;
+  for (const incExp of incoming.expenses) {
+    const mappedTripId = tripIdRemap.get(incExp.tripId) || incExp.tripId;
+    const remapped: Expense = { ...incExp, tripId: mappedTripId };
+    const sig = `${remapped.tripId}|${remapped.date}|${remapped.time}|${remapped.amount.toFixed(
+      2
+    )}|${remapped.title.trim().toLowerCase()}`;
+    if (!expIdSet.has(remapped.id) && !expSigSet.has(sig)) {
+      expIdSet.add(remapped.id);
+      expSigSet.add(sig);
+      mergedExpenses.push(remapped);
+      expensesAdded += 1;
+    }
+  }
+
+  // Journey Entries: dedupe by ID or (tripId + date + time + odometerKm)
+  const jIdSet = new Set(current.journeyEntries.map((j) => j.id));
+  const jSigSet = new Set(
+    current.journeyEntries.map(
+      (j) => `${j.tripId}|${j.date}|${j.time}|${j.odometerKm ?? ''}|${j.label.trim().toLowerCase()}`
+    )
+  );
+  const mergedJourney = [...current.journeyEntries];
+  let journeyAdded = 0;
+  for (const incJ of incoming.journeyEntries) {
+    const mappedTripId = tripIdRemap.get(incJ.tripId) || incJ.tripId;
+    const remapped: JourneyEntry = { ...incJ, tripId: mappedTripId };
+    const sig = `${remapped.tripId}|${remapped.date}|${remapped.time}|${
+      remapped.odometerKm ?? ''
+    }|${remapped.label.trim().toLowerCase()}`;
+    if (!jIdSet.has(remapped.id) && !jSigSet.has(sig)) {
+      jIdSet.add(remapped.id);
+      jSigSet.add(sig);
+      mergedJourney.push(remapped);
+      journeyAdded += 1;
+    }
+  }
+
+  const cats = mergeById(current.categories, incoming.categories);
+  const payers = mergeById(current.payers, incoming.payers);
+  const modes = mergeById(current.paymentModes, incoming.paymentModes);
+  const vehs = mergeById(current.vehicles, incoming.vehicles);
+
+  const mergedData: AppData = {
+    ...current,
+    activeTripId: current.activeTripId || mergedTrips[0]?.id || null,
+    trips: mergedTrips,
+    expenses: mergedExpenses,
+    journeyEntries: mergedJourney,
+    categories: cats.list,
+    payers: payers.list,
+    paymentModes: modes.list,
+    vehicles: vehs.list,
+  };
+
+  const summary = `Merged: +${tripsAdded} trips, +${expensesAdded} expenses, +${journeyAdded} journey logs`;
+  return { mergedData, summary };
+}
+
+/**
+ * Safely clears only Service Worker caches and reloads the latest GitHub deployment.
+ * NEVER touches localStorage so all trip data (and other apps on github.io) stay 100% intact.
+ */
+export async function refreshAppCacheSafely(): Promise<void> {
+  if ('serviceWorker' in navigator) {
+    const regs = await navigator.serviceWorker.getRegistrations();
+    await Promise.all(regs.map((r) => r.unregister()));
+  }
+  if ('caches' in window) {
+    const keys = await window.caches.keys();
+    await Promise.all(
+      keys
+        .filter((k) => k.includes('nsn-trip-ledger') || k.includes('tripleger'))
+        .map((k) => window.caches.delete(k))
+    );
+  }
+  window.location.reload();
+}
+
+export function makeDefaultHomePlace(place: SavedPlace): SavedPlace {
+  return { ...place, updatedAt: new Date().toISOString() };
 }
 
 function triggerBlobDownload(blob: Blob, filename: string): void {

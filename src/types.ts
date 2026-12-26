@@ -21,6 +21,47 @@ export type JourneyEntrySource =
 
 export type DrivingCondition = 'highway' | 'city' | 'ghat' | 'mixed';
 
+export type TripPhase = 'outbound' | 'local' | 'return';
+
+export type FuelType = 'petrol' | 'diesel' | 'cng' | 'ev' | 'hybrid';
+
+export type PdfTemplateId = 'executive' | 'full_audit' | 'vehicle_log';
+
+export interface SavedPlace {
+  name: string;
+  lat: number;
+  lon: number;
+  elevationM?: number;
+  updatedAt?: string;
+}
+
+export interface VehicleItem {
+  id: string;
+  name: string;
+  registration?: string;
+  fuelType: FuelType;
+  tankCapacityL: number;
+  defaultFuelPrice?: number;
+  isDefault?: boolean;
+}
+
+export interface ChecklistItem {
+  id: string;
+  text: string;
+  done: boolean;
+}
+
+export interface BookingNote {
+  id: string;
+  title: string;
+  checkIn?: string;
+  checkOut?: string;
+  bookingRef?: string;
+  phone?: string;
+  place?: string;
+  notes?: string;
+}
+
 export interface CategoryItem {
   id: string;
   name: string;
@@ -51,9 +92,14 @@ export interface Trip {
   startDate: string;
   endDate?: string;
   budget: number;
+  vehicleId?: string;
   vehicle?: string;
+  tankCapacityL?: number;
   startOdometer?: number;
   endOdometer?: number;
+  currentDestination?: SavedPlace;
+  checklist?: ChecklistItem[];
+  bookings?: BookingNote[];
   notes?: string;
   status: TripStatus;
   createdAt: string;
@@ -83,13 +129,15 @@ export interface JourneyEntry {
   label: string;
   source: JourneyEntrySource;
   // Incremental Odometer & Fuel Inputs
-  odometerKm?: number; // Total car odometer reading (km)
-  consumptionL100?: number; // Fuel consumption up to now (L/100km)
-  mileageKmpl?: number; // Auto-converted km/L (100 / L100)
-  fuelPricePerLitre?: number; // Petrol/diesel rate in INR/litre
-  breakMin?: number; // Optional halt/break minutes excluded from driving speed
+  odometerKm?: number;
+  consumptionL100?: number;
+  mileageKmpl?: number;
+  fuelPricePerLitre?: number;
+  breakMin?: number;
   drivingCondition?: DrivingCondition;
+  phase?: TripPhase;
   isRefuelStop?: boolean;
+  isFullTank?: boolean;
   refuelLitres?: number;
   // Optional/Legacy fields preserved for backward compatibility
   isCumulative?: boolean;
@@ -100,10 +148,16 @@ export interface JourneyEntry {
   avgSpeedKmh?: number;
   fuelUsedLitres?: number;
   ambientTempC?: number;
-  // GPS position
+  // GPS position, Elevation & Auto Weather Stamp
   lat?: number;
   lon?: number;
   accuracyM?: number;
+  elevationM?: number;
+  elevationSource?: 'gps' | 'dem';
+  weatherTempC?: number;
+  weatherCode?: number;
+  weatherDesc?: string;
+  weatherWindKmh?: number;
   place?: string;
   notes?: string;
   createdAt: string;
@@ -115,6 +169,7 @@ export interface AppSettings {
   autoCaptureLocation: boolean;
   showSplitSettlement: boolean;
   currencySymbol: string;
+  homeLocation?: SavedPlace;
 }
 
 export interface AppData {
@@ -126,7 +181,15 @@ export interface AppData {
   categories: CategoryItem[];
   payers: PayerItem[];
   paymentModes: PaymentModeItem[];
+  vehicles: VehicleItem[];
   settings: AppSettings;
+}
+
+export interface ReportFilter {
+  dateFrom: string;
+  dateTo: string;
+  payerId: string;
+  categoryId: string;
 }
 
 export interface CategoryBreakdown {
@@ -176,6 +239,55 @@ export interface DayBreakdown {
   count: number;
 }
 
+export interface PlaceBreakdown {
+  place: string;
+  total: number;
+  count: number;
+  pct: number;
+}
+
+export interface CategoryPayerMatrix {
+  categories: Array<{ id: string; name: string; icon: string }>;
+  payers: Array<{ id: string; name: string }>;
+  cells: Record<string, Record<string, number>>;
+  rowTotals: Record<string, number>;
+  colTotals: Record<string, number>;
+  grandTotal: number;
+}
+
+export interface BudgetBurnRate {
+  budget: number;
+  spent: number;
+  plannedDays: number;
+  elapsedDays: number;
+  plannedDaily: number;
+  actualDaily: number;
+  projectedTotal: number;
+  projectedVariance: number; // positive = under budget (surplus), negative = over budget
+}
+
+export interface CrossTripRow {
+  tripId: string;
+  name: string;
+  type: TripType;
+  status: TripStatus;
+  startDate: string;
+  totalSpent: number;
+  dailyAvg: number;
+  totalKm: number;
+  avgKmpl: number | null;
+  fuelCostPerKm: number | null;
+  allInCostPerKm: number | null;
+}
+
+export interface VehicleLifetimeStats {
+  vehicleId: string;
+  tripCount: number;
+  totalKm: number;
+  avgKmpl: number | null;
+  avgFuelCostPerKm: number | null;
+}
+
 export interface TripAnalytics {
   totalSpent: number;
   expenseCount: number;
@@ -200,6 +312,8 @@ export interface JourneyGpsPoint {
   place?: string;
   lat: number;
   lon: number;
+  elevationM?: number;
+  cumulativeKm: number;
   date: string;
   time: string;
   legKm?: number;
@@ -223,17 +337,84 @@ export interface ComputedJourneyLeg {
   cumulativeDrivingMin: number;
   legAvgSpeedKmh: number | null;
   cumulativeAvgSpeedKmh: number | null;
+  // Elevation, Slope & Home tracking
+  elevationM: number | null;
+  elevationDeltaM: number | null;
+  gradientPct: number | null;
+  directHomeKm: number | null;
+  // Non-stop stretch tracking
+  nonStopMin: number;
+  nonStopKm: number;
   // Fuel & Cost metrics at this checkpoint
   effectiveL100: number | null;
   effectiveKmpl: number | null;
   effectiveFuelPrice: number | null;
-  runningFuelCostPerKm: number | null; // (L100 / 100) * fuelPrice
+  runningFuelCostPerKm: number | null;
   cumulativeFuelLitres: number | null;
   cumulativeFuelCostInr: number | null;
   legImpliedFuelLitres: number | null;
   legImpliedKmpl: number | null;
   legFuelCostInr: number | null;
   legFuelCostPerKm: number | null;
+}
+
+export interface TerrainBucket {
+  condition: DrivingCondition;
+  label: string;
+  emoji: string;
+  legCount: number;
+  distanceKm: number;
+  avgKmpl: number | null;
+  avgCostPerKm: number | null;
+  avgSpeedKmh: number | null;
+}
+
+export interface SpeedBandBucket {
+  id: string;
+  label: string;
+  legCount: number;
+  distanceKm: number;
+  avgKmpl: number | null;
+  avgCostPerKm: number | null;
+}
+
+export interface PhaseBucket {
+  phase: TripPhase;
+  label: string;
+  emoji: string;
+  legCount: number;
+  distanceKm: number;
+  drivingMin: number;
+  avgSpeedKmh: number | null;
+  avgKmpl: number | null;
+}
+
+export interface TankStatus {
+  tankCapacityL: number;
+  kmSinceFullTank: number;
+  estFuelUsedSinceFullL: number;
+  estRemainingL: number;
+  pctRemaining: number;
+  dteKm: number | null;
+  safeDteKm: number | null; // leaving 15% reserve buffer
+  lastFullTankLabel: string;
+}
+
+export interface ClusterCalibration {
+  fullTankCount: number;
+  calibratedKm: number;
+  totalPumpLitres: number;
+  pumpKmpl: number;
+  clusterKmpl: number | null;
+  errorPct: number | null; // positive => cluster optimistic
+}
+
+export interface DriveHighlights {
+  bestMileageLeg: { label: string; kmpl: number; costPerKm: number | null } | null;
+  fastestLeg: { label: string; speedKmh: number; distanceKm: number } | null;
+  highestElevStop: { label: string; elevationM: number } | null;
+  biggestClimbLeg: { label: string; climbM: number; gradientPct: number | null } | null;
+  longestNonStop: { label: string; distanceKm: number; durationMin: number } | null;
 }
 
 export interface JourneyAnalytics {
@@ -247,6 +428,18 @@ export interface JourneyAnalytics {
   totalBreakMin: number;
   totalDrivingMin: number;
   overallAvgSpeedKmh: number | null;
+  doorToDoorAvgSpeedKmh: number | null;
+  driveEfficiencyPct: number | null;
+  // Continuous drive / fatigue tracking
+  continuousDriveMin: number;
+  continuousDriveKm: number;
+  restRecommended: boolean;
+  // Elevation telemetry
+  latestElevationM: number | null;
+  maxElevationM: number | null;
+  minElevationM: number | null;
+  totalElevationGainM: number;
+  latestHomeDirectKm: number | null;
   // Latest cumulative fuel economy ("up to now")
   currentL100: number | null;
   currentKmpl: number | null;
@@ -255,13 +448,21 @@ export interface JourneyAnalytics {
   runningFuelCostPerKm: number | null;
   estimatedFuelLitres: number | null;
   estimatedFuelCostInr: number | null;
-  // Cross-check with actual Expense Ledger
+  // Cross-check with actual Expense Ledger & Tolls
   fuelExpenseTotal: number;
+  tollExpenseTotal: number;
   actualFuelCostPerKm: number | null;
+  highwayTransitCostPerKm: number | null; // (Fuel + Tolls) / km
   tripCostPerKm: number | null;
-  // Refuel pump totals
+  // Virtual Tank, Pump Calibration & Analytics Buckets
   totalRefuelLitres: number;
   pumpMileageKmpl: number | null;
+  tankStatus: TankStatus | null;
+  calibration: ClusterCalibration | null;
+  highlights: DriveHighlights;
+  byTerrain: TerrainBucket[];
+  bySpeedBand: SpeedBandBucket[];
+  byPhase: PhaseBucket[];
   // Computed chronological legs & GPS points
   legs: ComputedJourneyLeg[];
   gpsPoints: JourneyGpsPoint[];
