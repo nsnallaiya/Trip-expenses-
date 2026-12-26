@@ -8,7 +8,6 @@ import {
   Download,
   ExternalLink,
   Flag,
-  Fuel,
   Gauge,
   Home,
   MapPin,
