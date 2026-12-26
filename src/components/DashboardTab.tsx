@@ -210,11 +210,11 @@ export function DashboardTab({
           </div>
           <button
             type="button"
-            className="journey-snapshot-card"
+            className="journey-snapshot-card four-col"
             onClick={() => onNavigate('journey')}
           >
             <div className="journey-snap-item">
-              <Gauge size={15} className="snap-icon" />
+              <Gauge size={14} className="snap-icon" />
               <strong>
                 {journeyAnalytics.totalDistanceKm > 0
                   ? `${journeyAnalytics.totalDistanceKm} km`
@@ -224,19 +224,27 @@ export function DashboardTab({
             </div>
             <div className="journey-snap-item">
               <strong>
-                {journeyAnalytics.weightedMileageKmpl
-                  ? `${journeyAnalytics.weightedMileageKmpl} km/L`
+                {journeyAnalytics.currentKmpl !== null
+                  ? `${journeyAnalytics.currentKmpl}`
                   : '—'}
               </strong>
-              <span>Mileage</span>
+              <span>km/L</span>
+            </div>
+            <div className="journey-snap-item">
+              <strong style={{ color: '#167934' }}>
+                {journeyAnalytics.runningFuelCostPerKm !== null
+                  ? formatINR(journeyAnalytics.runningFuelCostPerKm, true)
+                  : '—'}
+              </strong>
+              <span>Fuel / km</span>
             </div>
             <div className="journey-snap-item">
               <strong>
-                {journeyAnalytics.weightedAvgSpeedKmh
-                  ? `${journeyAnalytics.weightedAvgSpeedKmh} km/h`
+                {journeyAnalytics.overallAvgSpeedKmh !== null
+                  ? `${journeyAnalytics.overallAvgSpeedKmh}`
                   : '—'}
               </strong>
-              <span>Avg Speed</span>
+              <span>km/h Avg</span>
             </div>
           </button>
         </div>
